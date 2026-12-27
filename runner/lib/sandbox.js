@@ -21,7 +21,7 @@ const DENIED_HOME_PATHS = [
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
   "Library/Application Support/Claude",
   ".config/benchpress", ".config/zed", "Library/Application Support/Benchpress", // Benchpress keeps API keys in plain text
-  ".codex", ".gemini", ".config/github-copilot",
+  ".codex", ".gemini", ".config/github-copilot", ".copilot", ".continue", ".config/opencode", ".cursor",
 ];
 // Zed's database and threads are closed too, but not the agents it installs: --acp-cmd can name one of them.
 const ZED_DATA = "Library/Application Support/Zed";

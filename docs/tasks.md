@@ -9,7 +9,7 @@
 - [x] Zed installed; Claude Agent (ACP) loaded and working in it
 
 ## A. Safety
-- [x] A1 The agent runs in a macOS sandbox, in a clone without a remote. It can still run any code (`python3`), but it cannot reach your git, `gh`, SSH or Keychain logins, so it cannot push as you. Checked by tests and with real Claude runs. What the sandbox does not stop: [setup.md](setup.md#what-the-sandbox-does-not-stop)
+- [x] A1 The agent runs in a macOS sandbox, in a clone without a remote. It can still run any code (`python3`), but it cannot reach your git, `gh`, SSH or Keychain logins, so it cannot push as you. Checked by tests and with real Claude runs, made before the last round of changes to the sandbox profile, prompt and base branch. What the sandbox does not stop: [setup.md](setup.md#what-the-sandbox-does-not-stop)
 - [x] A2 `--verify` runs in the same sandbox
 - [~] A3 `watch` accepts only issues labelled by trusted users. Not verified: `watch` against real GitHub
 - [x] A4 Daily run and cost limits. The cost is what Claude reports; for other agents the full budget is counted
@@ -24,7 +24,7 @@
 ## C. Runner
 - [x] C1 End to end on a real Frappe app: Claude solved an issue in a private test repository, 3 tests passed on a throwaway site, and a draft pull request was opened. The first attempt ended with `push_failed`, because plain git used another GitHub login than `gh`; [setup.md](setup.md#when-a-run-ends-with-push_failed) has the fix
 - [~] C2 Status comments on the issue (`--comment`). Not verified: posting to real GitHub
-- [x] C3 `list`, `clean` and `retry`
+- [~] C3 `list`, `clean` and `retry` (tests only, except one real `retry`)
 - [ ] C3 "resume": continue an interrupted or failed run. `retry` starts again from the beginning
 - [~] C4 Any ACP agent. One real run with Claude's adapter, using `--allow-keychain`. Not verified: with a token, and any other agent
 - [~] C5 Background service (launchd). Not verified: the service was never loaded or started
@@ -48,7 +48,7 @@
 ## F. Project and release
 - [ ] F1 Push `dev` to ShuryaR/Frappe-AI-IDE and this repository to ShuryaR/frappe-ide. The clone commands in setup.md work only after that
 - [ ] F2 Track these as GitHub issues (issues are disabled on the fork)
-- [x] F3 Name, icon, separate app identifier. Many texts and logos inside the app still say Zed: [branding.md](branding.md)
+- [~] F3 Name, icon, separate app identifier. Nobody has looked at the window, menu or Dock icon yet. Many texts and logos inside the app still say Zed: [branding.md](branding.md)
 - [~] F4 LICENSE and NOTICE here, FORK.md in the fork. Missing: a third-party license list for the app
 - [~] F5 Upstream sync script. Not verified: on the real fork
 - [~] F6 CI and a local macOS build. Not verified: the workflow on GitHub. The app is a debug build that cannot be handed out
