@@ -39,31 +39,35 @@ function writableName(name) {
   const listed = (process.env.FRAPPE_WRITABLE_BENCHES || "").split(",").map((s) => s.trim());
   return name.startsWith("harness-") || listed.includes(name);
 }
-// A link such as benches/harness-x -> ssie must not make ssie writable.
+// A link must not make another bench writable: neither benches/harness-x -> ssie, nor harness-x/sites -> ssie/sites.
+function isSelfContained(dir) {
+  const real = realpath(dir);
+  return ["apps", "sites"].every((sub) => {
+    const p = path.join(dir, sub);
+    try { fs.lstatSync(p); } catch { return true; } // not created yet
+    try { return fs.realpathSync.native(p) === path.join(real, sub); } catch { return false; }
+  });
+}
+// Any bench, Pilot or plain: judged by its real name.
+const isBenchWritable = (dir) => writableName(path.basename(realpath(dir))) && isSelfContained(dir);
 const isCanonical = (benches, name) => realpath(path.join(benches, name)) === path.join(benches, name);
-const isWritable = (benches, name) => writableName(name) && isCanonical(benches, name);
+const isWritable = (benches, name) => isCanonical(benches, name) && isBenchWritable(path.join(benches, name));
 
 const notWritable = (name) =>
-  new Error(`Bench '${name}' is not writable. Only benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES may be changed.`);
+  new Error(`Bench '${name}' is not writable. Only benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES, whose apps and sites are their own, may be changed.`);
 
 const firstSegment = (parent, child) => {
   const rel = path.relative(parent, child);
   return !rel || rel.startsWith("..") || path.isAbsolute(rel) ? null : rel.split(path.sep)[0];
 };
 
-// Is `bench` managed by Pilot? null = plain bench. `exe` is null for a bench.toml outside the known benches directory.
+// The Pilot bench that `bench` belongs to, or null for a plain bench.
 function pilotBenchFor(bench) {
-  const real = realpath(bench);
   const pilot = locatePilot();
-  if (pilot) {
-    const name = firstSegment(pilot.benches, real);
-    if (name) return { name, exe: pilot.exe, writable: isWritable(pilot.benches, name) };
-    const linked = firstSegment(pilot.benches, path.resolve(bench));
-    if (linked) return { name: linked, exe: pilot.exe, writable: false };
-  }
-  if (!fs.existsSync(path.join(real, "bench.toml"))) return null;
-  const name = path.basename(real);
-  return { name, exe: null, writable: writableName(name) };
+  if (!pilot) return null;
+  // The second test catches a link inside the benches directory that leads out of it.
+  const name = firstSegment(pilot.benches, realpath(bench)) || firstSegment(pilot.benches, path.resolve(bench));
+  return name ? { name, exe: pilot.exe } : null;
 }
 
 function existingBench(value) {
@@ -149,8 +153,8 @@ function pilotTools({ run, text, fail }) {
       async (a) => text(await startBench(writableBench(a.bench)))),
     pilot_stop: tool("Stop a running bench." + RULE, { bench: BENCH }, async (a) => {
       const b = writableBench(a.bench);
-      // Without a pid file Pilot stops whatever listens on the bench's ports, which may be another bench.
-      if (fs.existsSync(path.join(b.dir, "pids", "bench.pid"))) return exec(b, ["stop"]);
+      // Without a live pid, Pilot may stop whatever listens on the bench's ports, which may be another bench.
+      if (isRunning(b.dir)) return exec(b, ["stop"]);
       const child = started.get(b.name);
       if (!isAlive(child)) return fail(`Bench '${b.name}' is not running.`);
       child.kill("SIGTERM");
@@ -159,4 +163,4 @@ function pilotTools({ run, text, fail }) {
   };
 }
 
-module.exports = { isName, checkName, pilotBenchFor, notWritable, pilotTools };
+module.exports = { checkName, pilotBenchFor, isBenchWritable, notWritable, pilotTools };

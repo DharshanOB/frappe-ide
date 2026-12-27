@@ -196,9 +196,100 @@ test("extra_args cannot redirect to another bench or drop a site", async (t) => 
 
 test("frappe_bench uses plain bench outside Pilot", async (t) => {
   const fx = fixture(t);
-  const r = await server(t, fx).call("frappe_bench", { command: "migrate", site: "a.localhost", bench_path: fx.plain });
-  assert.ok(!r.error);
-  assert.deepStrictEqual(calls(fx), [{ tool: "bench", args: ["--site", "a.localhost", "migrate"], cwd: fx.plain }]);
+  const harness = fx.mkbench(path.join(fx.root, "harness-plain"), false);
+  const s = server(t, fx, { FRAPPE_WRITABLE_BENCHES: "plain-bench" });
+  for (const dir of [harness, fx.plain]) assert.ok(!(await s.call("frappe_bench", { command: "migrate", site: "a.localhost", bench_path: dir })).error);
+  assert.deepStrictEqual(calls(fx), [harness, fx.plain].map((cwd) => ({ tool: "bench", args: ["--site", "a.localhost", "migrate"], cwd })));
+});
+
+test("frappe_bench only changes a plain bench that is harness-* or listed, by real name", async (t) => {
+  const fx = fixture(t);
+  const link = path.join(fx.root, "harness-alias");
+  fs.symlinkSync(fx.plain, link);
+  const s = server(t, fx);
+  for (const dir of [fx.plain, link]) {
+    for (const command of ["migrate", "build", "clear-cache", "run-tests"]) {
+      assert.match((await s.call("frappe_bench", { command, site: "s.localhost", bench_path: dir })).text, /not writable/, command);
+    }
+  }
+  assert.deepStrictEqual(calls(fx), []);
+  assert.ok(!(await s.call("frappe_bench", { command: "version", bench_path: fx.plain })).error);
+});
+
+test("a bench whose sites or apps point elsewhere is not writable", async (t) => {
+  const fx = fixture(t);
+  const linked = ["sites", "apps"].flatMap((dir) => [bench(fx, "harness-pilot-" + dir), path.join(fx.root, "harness-plain-" + dir)].map((b) => {
+    fx.mkbench(b, b.startsWith(fx.benches));
+    fs.rmSync(path.join(b, dir), { recursive: true });
+    fs.symlinkSync(path.join(bench(fx, "ssie"), dir), path.join(b, dir));
+    return b;
+  }));
+  const s = server(t, fx);
+  for (const b of linked) {
+    assert.match((await s.call("frappe_bench", { command: "migrate", site: "s.localhost", bench_path: b })).text, /not writable/, b);
+  }
+  assert.ok((await s.call("pilot_new_site", { bench: "harness-pilot-sites", site: "a.localhost" })).error);
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+test("an explicit bench_path that is not a bench is an error, not a fallback", async (t) => {
+  const fx = fixture(t);
+  const harness = bench(fx, "harness-a");
+  const s = server(t, fx, { FRAPPE_BENCH_PATH: harness });
+  for (const bench_path of [path.join(fx.root, "nope"), path.join(harness, "typo"), fx.bin]) {
+    assert.match((await s.call("frappe_bench", { command: "migrate", site: "a.localhost", bench_path })).text, /No bench found/, bench_path);
+  }
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+const run = (s, fx, command, extra_args) =>
+  s.call("frappe_bench", { command, site: "a.localhost", extra_args, bench_path: bench(fx, "harness-a") });
+
+test("extra_args accepts only the flags listed for each command", async (t) => {
+  const fx = fixture(t);
+  const s = server(t, fx);
+  const good = [
+    ["migrate", ["--skip-failing", "--skip-search-index"]],
+    ["build", ["--app", "erpnext", "--apps=frappe,erpnext", "--force", "--production"]],
+    ["run-tests", ["--app=erpnext", "--module", "a.b.test_c", "--doctype", "ToDo", "--module-def", "Core", "--test", "test_x", "--case=TestX", "--failfast", "--skip-before-tests", "--test-category", "unit"]],
+  ];
+  for (const [command, extra] of good) {
+    const r = await run(s, fx, command, extra);
+    assert.ok(!r.error, command + ": " + r.text);
+  }
+  assert.strictEqual(calls(fx).length, good.length);
+});
+
+test("extra_args rejects everything else, on Pilot and plain benches", async (t) => {
+  const fx = fixture(t);
+  const s = server(t, fx, { FRAPPE_WRITABLE_BENCHES: "plain-bench" });
+  const bad = [
+    ["run-tests", ["--junit-xml-output=../../ssie/sites/common_site_config.json"]],
+    ["run-tests", ["--junit-xml-output", "../../ssie/bench.toml"]],
+    ["run-tests", ["--coverage"]],
+    ["run-tests", ["--app", "../x"]],
+    ["run-tests", ["--app=/etc"]],
+    ["run-tests", ["--app"]],
+    ["run-tests", ["--app="]],
+    ["run-tests", ["--app", "--failfast"]],
+    ["run-tests", ["--failfast=1"]],
+    ["run-tests", ["--failfast", "x"]],
+    ["run-tests", ["erpnext"]],
+    ["run-tests", ["--app", "drop-site"]],
+    ["migrate", ["--app", "erpnext"]],
+    ["clear-cache", ["--force"]],
+    ["version", ["--format"]],
+    ["list-apps", ["--format=json"]],
+    ["build", [1]],
+    ["build", "--force"],
+  ];
+  for (const [command, extra_args] of bad) {
+    for (const bench_path of [bench(fx, "harness-a"), fx.plain]) {
+      const r = await s.call("frappe_bench", { command, site: "a.localhost", extra_args, bench_path });
+      assert.match(r.text, /extra_args/, command + " " + JSON.stringify(extra_args));
+    }
+  }
+  assert.deepStrictEqual(calls(fx), []);
 });
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -236,9 +327,13 @@ test("pilot_start reports an early failure", async (t) => {
   assert.match(r.text, /port in use/);
 });
 
-test("pilot_stop runs pilot only when the bench has a pid file", async (t) => {
+test("pilot_stop runs pilot only when the bench has a live pid", async (t) => {
   const fx = fixture(t);
   const s = server(t, fx);
+  assert.match((await s.call("pilot_stop", { bench: "harness-a" })).text, /not running/);
+  assert.deepStrictEqual(calls(fx), []);
+  // A stale pid file: pilot stop must not run either.
+  fs.writeFileSync(path.join(bench(fx, "harness-a"), "pids", "bench.pid"), String(require("child_process").spawnSync("true").pid));
   assert.match((await s.call("pilot_stop", { bench: "harness-a" })).text, /not running/);
   assert.deepStrictEqual(calls(fx), []);
   fs.writeFileSync(path.join(bench(fx, "harness-a"), "pids", "bench.pid"), "1");

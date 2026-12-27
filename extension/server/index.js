@@ -5,7 +5,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { checkName, pilotBenchFor, notWritable, pilotTools } = require("./pilot");
+const { pilotBenchFor, checkName, isBenchWritable, notWritable, pilotTools } = require("./pilot");
 
 const SERVER = { name: "frappe-tools", version: "0.0.1" };
 
@@ -21,7 +21,9 @@ const text = (t) => ({ content: [{ type: "text", text: typeof t === "string" ? t
 const fail = (t) => ({ isError: true, content: [{ type: "text", text: String(t) }] });
 
 function findBench(start) {
-  const cands = [start, process.env.FRAPPE_BENCH_PATH, process.cwd()].filter(Boolean);
+  // An explicit path never falls back: a typo must not select another bench.
+  if (start && !(fs.existsSync(start) && fs.statSync(start).isDirectory())) return null;
+  const cands = start ? [start] : [process.env.FRAPPE_BENCH_PATH, process.cwd()].filter(Boolean);
   for (const c of cands) {
     let d = path.resolve(c);
     for (let i = 0; i < 6; i++) {
@@ -73,14 +75,36 @@ const BENCH_ALLOW = {
 };
 const BENCH_MUTATING = ["migrate", "clear-cache", "build", "run-tests"];
 
+// The only extra flags accepted per command; true = the flag takes a value. Others can write files anywhere.
+const values = (...names) => Object.fromEntries(names.map((n) => [n, true]));
+const switches = (...names) => Object.fromEntries(names.map((n) => [n, false]));
+const BENCH_FLAGS = {
+  "migrate": switches("--skip-failing", "--skip-search-index"),
+  "build": { ...values("--app", "--apps"), ...switches("--force", "--production") },
+  "run-tests": { ...values("--app", "--module", "--doctype", "--module-def", "--test", "--case", "--test-category"), ...switches("--failfast", "--skip-before-tests") },
+};
+const FLAG_VALUE = /^[A-Za-z0-9_][A-Za-z0-9._,-]*$/;
+
+function checkExtraArgs(command, extra) {
+  const flags = BENCH_FLAGS[command] || {};
+  const reject = (x) => { throw new Error(`Unsafe extra_args for ${command}: ${JSON.stringify(x)}`); };
+  // Pilot treats `drop-site` anywhere in a frappe call as a request to drop.
+  const checkValue = (v) => (typeof v === "string" && FLAG_VALUE.test(v) && v !== "drop-site") || reject(v);
+  if (!Array.isArray(extra)) reject(extra);
+  for (let i = 0; i < extra.length; i++) {
+    if (typeof extra[i] !== "string") reject(extra[i]);
+    const [flag, ...inline] = extra[i].split("=");
+    if (!Object.hasOwn(flags, flag) || (inline.length && !flags[flag])) reject(extra[i]);
+    if (flags[flag]) checkValue(inline.length ? inline.join("=") : extra[++i]);
+  }
+  return extra;
+}
+
 // The command to run for a `frappe_bench` call: Pilot for Pilot benches, else bench.
 function benchInvocation(bench, command, args, site) {
   const pilot = pilotBenchFor(bench);
+  if (BENCH_MUTATING.includes(command) && !isBenchWritable(bench)) throw notWritable(pilot ? pilot.name : path.basename(bench));
   if (!pilot) return { cmd: "bench", args };
-  if (BENCH_MUTATING.includes(command) && !pilot.writable) throw notWritable(pilot.name);
-  // Pilot reads -b/--bench and drop-site from anywhere in the arguments.
-  if (args.some((x) => /^(-b|--bench)|^drop-site$/.test(x))) throw new Error("Unsafe extra_args");
-  if (!pilot.exe) throw new Error(`Bench '${pilot.name}' is a Pilot bench, but its pilot executable was not found.`);
   checkName(pilot.name, "bench");
   if (command === "list-apps") {
     return { cmd: pilot.exe, args: ["-b", pilot.name, ...(site ? ["frappe", "--site", site, ...args] : args)] };
@@ -141,8 +165,8 @@ const tools = {
     },
   },
   frappe_bench: {
-    description: "Run an allowlisted bench command (through Pilot for Pilot benches): " + Object.keys(BENCH_ALLOW).join(", ") + ". Commands needing a site require `site`. On Pilot benches, " + BENCH_MUTATING.join("/") + " only work on harness-* or FRAPPE_WRITABLE_BENCHES.",
-    inputSchema: { type: "object", properties: { command: { type: "string", enum: Object.keys(BENCH_ALLOW) }, site: { type: "string" }, extra_args: { type: "array", items: { type: "string" }, description: "Extra flags, e.g. ['--app','erpnext'] for run-tests. Must start with '-'." }, bench_path: BENCH_PROP }, required: ["command"] },
+    description: "Run an allowlisted bench command (through Pilot for Pilot benches): " + Object.keys(BENCH_ALLOW).join(", ") + ". Commands needing a site require `site`. " + BENCH_MUTATING.join("/") + " only work on benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES.",
+    inputSchema: { type: "object", properties: { command: { type: "string", enum: Object.keys(BENCH_ALLOW) }, site: { type: "string" }, extra_args: { type: "array", items: { type: "string" }, description: "Extra flags, e.g. ['--app','erpnext'] for run-tests. Only a fixed set per command is accepted." }, bench_path: BENCH_PROP }, required: ["command"] },
     async handler(a) {
       const tpl = BENCH_ALLOW[a.command];
       if (!tpl) return fail("Command not allowed: " + a.command);
@@ -150,8 +174,7 @@ const tools = {
       if (!bench) return fail("No bench found. Set bench_path or $FRAPPE_BENCH_PATH.");
       if (tpl.includes("{site}") && !a.site) return fail("This command needs `site`.");
       if (a.site !== undefined) checkName(a.site, "site");
-      const extra = a.extra_args || [];
-      if (extra.some((x) => typeof x !== "string" || (!x.startsWith("-") && !/^[\w.\-/]+$/.test(x)))) return fail("Unsafe extra_args");
+      const extra = checkExtraArgs(a.command, a.extra_args || []);
       const args = tpl.map((x) => (x === "{site}" ? a.site : x)).concat(extra);
       const inv = benchInvocation(bench, a.command, args, a.site);
       const r = await run(inv.cmd, inv.args, { cwd: bench, timeout: 600000 });

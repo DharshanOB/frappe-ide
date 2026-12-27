@@ -12,7 +12,16 @@
 | `list-apps` with a site | `pilot -b <bench> frappe --site S list-apps` | `bench list-apps` |
 | `list-apps` without a site | `pilot -b <bench> list-apps` | `bench list-apps` |
 
-A bench is a Pilot bench if its real path is inside Pilot's benches directory. A bench with a `bench.toml` elsewhere is also treated as one for the write rule below.
+A bench is a Pilot bench if it is inside Pilot's benches directory. A `bench_path` that is given must exist and be inside a bench; it never falls back to `FRAPPE_BENCH_PATH` or the current directory.
+
+`extra_args` accepts only these flags. A value (`--flag value` or `--flag=value`) must match `^[A-Za-z0-9_][A-Za-z0-9._,-]*$`, so it cannot be a path or contain spaces (a DocType such as `Sales Invoice` cannot be passed).
+
+| Command | Flags |
+|---|---|
+| `migrate` | `--skip-failing`, `--skip-search-index` |
+| `build` | `--app`, `--apps`, `--force`, `--production` |
+| `run-tests` | `--app`, `--module`, `--doctype`, `--module-def`, `--test`, `--case`, `--test-category`, `--failfast`, `--skip-before-tests` |
+| `clear-cache`, `version`, `list-apps` | none |
 
 ## Tools
 | Tool | Pilot command | Changes things |
@@ -28,10 +37,10 @@ A bench is a Pilot bench if its real path is inside Pilot's benches directory. A
 There are no tools for drop-site, drop, restore, uninstall-app, remove-app, get-app or setup.
 
 ## Safety rules
-- **Write rule.** The four tools that change things, and `migrate`/`build`/`clear-cache`/`run-tests`, work only on a bench named `harness-*` or listed in `FRAPPE_WRITABLE_BENCHES` (comma separated). A symlink named `harness-*` that points at another bench is refused.
+- **Write rule.** The four tools that change things, and `migrate`/`build`/`clear-cache`/`run-tests` on **any** bench (Pilot or not), work only on a bench named `harness-*` or listed in `FRAPPE_WRITABLE_BENCHES` (comma separated). The name is that of the real directory, and the bench is refused if its `apps` or `sites` directory is a link elsewhere. Links deeper down (one app or one site) are not checked.
 - **Names** (bench, site, app) must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`. The bench name `all` is refused because Pilot reads it as every bench.
-- **Pilot's argument handling.** Pilot takes `-b`/`--bench` from anywhere on the command line (the last one wins) and turns any `frappe` call containing `drop-site` into a site drop. Both are rejected in `extra_args`, and `drop-site` is rejected as a name.
-- **Stop.** Without `pids/bench.pid`, `pilot stop` kills whatever listens on the bench's ports, so `pilot_stop` does not call it then.
+- **Pilot's argument handling.** Pilot takes `-b`/`--bench` from anywhere on the command line (the last one wins) and turns any `frappe` call containing `drop-site` into a site drop. The flag list above excludes the former, and `drop-site` is rejected as a value and as a name.
+- **Stop.** Without a pid file, `pilot stop` kills whatever listens on the bench's ports, so `pilot_stop` calls it only when the pid in `pids/bench.pid` is alive.
 - **No prompts.** Commands get a closed stdin.
 
 These rules guard the MCP tools only. An agent with a shell can call `pilot` directly, and `run-tests` or `migrate` execute app code with your user's permissions.
