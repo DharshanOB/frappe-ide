@@ -8,6 +8,10 @@ node frappe-runner.js run 42 --repo-dir ~/code/my_app --repo owner/my_app --veri
 node frappe-runner.js watch --repo-dir ~/code/my_app --repo owner/my_app --label ai-run --trusted alice,bob --once
 ```
 
+`--repo-dir` must be the top level of the repository. The command line does not read `.frappe-ide.json`: without `--repo`, `gh` picks the repository from the git remotes. (The issues panel passes the file's `repo` as `--repo`.)
+
+`--base <branch>` is where the run starts and where the pull request goes. Without it, the runner uses the branch that `origin/HEAD` points to, as of your last `git fetch` and without local commits you have not pushed; if there is none, the current branch. It logs its choice. `git remote set-head origin --auto` sets `origin/HEAD` if it is missing.
+
 ## How it works
 1. Loads the issue with `gh` (or `--issue-file` for offline tests).
 2. Clones the repo into a new directory, `<runs-dir>/<repo>-issue-<n>-<random>/repo` (default runs dir: `../.frappe-runs`) on branch `issue-<n>-<slug>`, with no remote and no shared objects.
@@ -30,6 +34,8 @@ node frappe-runner.js retry 42 --repo-dir ~/code/my_app --pr    # options are no
 - `retry` does the same and then runs the issue again. It stops before removing anything if the branch would be kept, a daily limit is reached, or, with `--pr`, the branch is still on `origin`.
 - Both refuse a run that is still in progress. If you passed `--runs-dir`, pass it here too.
 - After `clean`, `watch` runs the issue again if it still has the label.
+- A runner that was killed (`kill -9`, a crash, a power cut) cannot update its record. `list` shows such a run as `interrupted`, but the issues panel keeps showing "Run started". Use `clean` or `retry`.
+- The issues panel looks only in the default runs directory, so it does not show runs made with `--runs-dir`.
 
 ## Status comments
 `--comment` posts one comment on the issue when the run starts and updates it with the result and the pull request link. It is off by default. The comment contains only fixed sentences and the link, never output, errors or file names. A failed comment does not stop the run.
@@ -45,13 +51,14 @@ node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent acp --acp-cmd "cla
 - Permission requests are answered from `--tools` (default: the list for Claude), one at a time, never "always". Rules can be `Read`, `Edit`, `Write`, `Glob`, `Grep`, `WebFetch`, `Bash`, `Bash(prefix:*)` or `Bash(exact command)`; other rules allow nothing. Every command in a shell line must match, and redirections, substitutions and heredocs are refused unless `Bash` itself is listed.
 - **The allowlist only covers what the agent asks about.** An agent that does not ask is limited by the sandbox alone.
 - The runner cannot measure what an ACP agent spends, so each run counts its full `--budget`. `--budget`, `--max-turns` and `--model` are passed on in a form that only Claude's adapter understands; for other agents, `--timeout` is the only limit.
-- Zed installs Claude's adapter under `~/Library/Application Support/Zed/external_agents/registry/claude-acp/`. Quote the path inside `--acp-cmd`, because it contains a space.
+- Zed installs Claude's adapter under `~/Library/Application Support/Zed/external_agents/registry/claude-acp/`. Quote the path inside `--acp-cmd`, because it contains a space. This is the only part of Zed's data folder that a run can read.
+- Runs cannot read `~/.codex`, `~/.gemini` or `~/.config/github-copilot`, so agents that keep their login there need a key through `--agent-env`.
 
 ## Sandbox
 Issue text is untrusted, so everything the agent or `--verify` runs is untrusted too.
 
 - **Writes** work only in the run directory. `TMPDIR` points inside it. `/tmp` and the shared macOS temp dir are not writable; plain `mktemp` ignores `TMPDIR` on macOS, so use `mktemp "$TMPDIR/x.XXXX"`.
-- **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data, Homebrew's MariaDB, PostgreSQL and Redis data files and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
+- **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/github-copilot`, the settings and data of Zed and Benchpress (except the agents Zed installed), browser data, Homebrew's MariaDB, PostgreSQL and Redis data files and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
 - **Commands** `gh`, `security`, `git-credential-osxkeychain`, `launchctl`, `open` and `osascript` cannot run. Unix sockets, Apple events and most Mach services are blocked.
 - **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others for every sandboxed command: the agent, `--verify` and the app's site steps, for example `DATABASE_URL`. `--agent-env NAME,NAME` adds them for the agent only; use it for API keys and tokens. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
 - **`--env-file`** names a file with `NAME=value` lines for the runner itself, for example `CLAUDE_CODE_OAUTH_TOKEN`. It must have mode 600. Keep it at `~/.config/frappe-runner.env` or in `~/.config/frappe-runner/`: no run can read those, or files they link to. **A file anywhere else is hidden only from runs started with that `--env-file`**; every other run can read it. Its values reach sandboxed code only by the rules above.
@@ -79,6 +86,8 @@ node frappe-runner.js run 42 --repo-dir ~/code/my_app --pilot-bench harness-main
 After the branch is imported, the runner creates `run-<issue>-<random>.localhost`, installs the app from the imported commit, runs `migrate` and `run-tests --app <app>`, and always drops the site without a backup. Any failure, including a failed drop, gives `site_failed` and nothing is pushed. The result is in the record under `site`, the output in `<id>.site.log`. Ctrl-C lets a running `new-site` finish and drops the site before it exits; a second Ctrl-C exits at once. A site left by a crash is dropped by the next run on that bench; if that fails, the run stops and prints the command to use. Runs on one bench wait for each other.
 
 If Pilot itself is killed (a second Ctrl-C or a timeout), a temporary MariaDB account named `pilot_setup_*` can remain. The runner then prints how to find and remove it.
+
+If the runner itself is killed with `kill -9`, its Redis servers keep running. The next run drops the site, but does not stop them. `lsof -a -c redis-server -d cwd` lists every Redis server with its folder; those in a folder named `redis-...` inside your runs directory are the runner's. Stop them with `kill <pid>`, once no run is in progress.
 
 ### What is sandboxed
 Every site step runs under `sandbox-exec`, with the same credential denials and environment allowlist as the agent. There are two profiles, because Pilot needs the MariaDB root password and the app's code must not get it.
@@ -111,6 +120,16 @@ With `--pilot-bench`, the agent and `--verify` have the same read limits as the 
 Assets are not built, and no web server, worker or scheduler runs, so UI tests and tests that wait for a background worker fail. An app's `dev` extra is not installed.
 
 If you create the bench with `pilot new`, check the ports in its `bench.toml` first. Pilot compares only `http_port` with other benches, so a stopped bench with a custom `http_port` can end up sharing its Redis ports with the new one.
+
+## When the push fails
+`push_failed` means that `git push` failed; the branch stays in your repository and git's message is in the record under `error`. The usual cause is that git uses another GitHub login than `gh`, for example an older one in the Keychain. To make git use `gh`'s login in this repository only:
+
+```bash
+git config credential.helper ""
+git config --add credential.helper '!gh auth git-credential'
+```
+
+The empty value switches off the helpers from your other git settings. Then push the branch yourself, or use `retry`, which runs the agent again.
 
 ## After the push
 **Your existing CI still runs agent-written code.** Blocking `.github/` changes stops new workflows, not the ones you already have: they run the branch's tests, scripts and dependencies with whatever secrets they normally get. Check that workflows triggered by pushes and pull requests do not expose secrets you care about. Config of other CI systems (`.gitlab-ci.yml`, `.circleci/`) is not checked.

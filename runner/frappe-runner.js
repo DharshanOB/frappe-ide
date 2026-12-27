@@ -18,7 +18,7 @@ const { service } = require("./lib/service");
 const { watch } = require("./lib/watch");
 
 const USAGE = `usage:
-  frappe-runner run <issue#> --repo-dir <path> [--repo o/n] [--base main] [--pr] [--comment] [--verify cmd]
+  frappe-runner run <issue#> --repo-dir <path> [--repo o/n] [--base branch] [--pr] [--comment] [--verify cmd]
   frappe-runner retry <issue#> ...                 (same options as run; replaces the earlier run)
   frappe-runner watch --repo-dir <path> [--label ai-run] [--trusted user1,user2] [--interval 300] [--once]   (and the options of run)
   frappe-runner list | clean <issue#>              --repo-dir <path>

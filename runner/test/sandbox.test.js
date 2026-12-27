@@ -22,6 +22,28 @@ test("credential files under HOME cannot be read", async (t) => {
   }
 });
 
+test("key stores of editors and other agents cannot be read, Zed's installed agents can", async (t) => {
+  const f = fixture(t);
+  const support = "Library/Application Support";
+  const agent = `${support}/Zed/external_agents/registry/claude-acp/agent.js`;
+  const closed = [".config/benchpress/development_credentials", ".config/zed/settings.json", `${support}/Benchpress/db/a`, `${support}/Benchpress/external_agents/a`, `${support}/Zed/db/a`,
+    ".codex/auth.json", ".gemini/oauth_creds.json", ".config/github-copilot/apps.json"];
+  for (const p of [...closed, agent]) {
+    fs.mkdirSync(path.dirname(path.join(f.home, p)), { recursive: true });
+    fs.writeFileSync(path.join(f.home, p), 'console.log("ran")');
+  }
+  const link = path.join(f.home, support, "Zed/external_agents/link"); // the exception must not reopen another store
+  fs.symlinkSync(path.join(f.home, ".codex"), link);
+  for (const file of [...closed.map((p) => path.join(f.home, p)), path.join(link, "auth.json")]) {
+    const r = await sandboxed(f, `cat "${file}"`);
+    assert.match(r.err, DENIED, file);
+    assert.equal(r.out, "", file);
+  }
+  assert.match((await sandboxed(f, `ls "$HOME/${support}/Zed"`)).err, DENIED);
+  const r = await sandboxed(f, `"${process.execPath}" "$HOME/${agent}"`); // node resolves every folder of the path
+  assert.equal(r.out, "ran", r.err);
+});
+
 test("a credential directory that is a symlink is still denied", async (t) => {
   const f = fixture(t);
   fs.renameSync(path.join(f.home, ".ssh"), path.join(f.root, "dotfiles-ssh"));

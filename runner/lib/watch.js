@@ -6,6 +6,7 @@ const { listIssues, issueLabeledBy, trustedUsers } = require("./github");
 const { DailyLimitError } = require("./limits");
 const { agentKind } = require("./agent");
 const { runsDirOf, runNumbers } = require("./records");
+const { checkTopLevel } = require("./workspace");
 const { runIssue, checkLimits } = require("./run");
 const { siteTarget, checkRunsDir } = require("./site");
 
@@ -24,6 +25,7 @@ function checkWatch(opts) {
 async function watch(rawOpts) {
   const opts = { ...rawOpts, "repo-dir": fs.realpathSync(path.resolve(rawOpts["repo-dir"] || ".")) };
   const interval = checkWatch(opts);
+  checkTopLevel(opts["repo-dir"]);
   const label = opts.label || "ai-run";
   const trusted = trustedUsers(opts);
   log(`watching label "${label}" added by: ${[...trusted].join(", ")}`);

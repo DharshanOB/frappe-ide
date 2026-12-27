@@ -20,7 +20,12 @@ const DENIED_HOME_PATHS = [
   "Library/Cookies", "Library/Safari", "Library/Mail", "Library/Messages",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
   "Library/Application Support/Claude",
+  ".config/benchpress", ".config/zed", "Library/Application Support/Benchpress", // Benchpress keeps API keys in plain text
+  ".codex", ".gemini", ".config/github-copilot",
 ];
+// Zed's database and threads are closed too, but not the agents it installs: --acp-cmd can name one of them.
+const ZED_DATA = "Library/Application Support/Zed";
+const ZED_AGENTS = "external_agents";
 const DENIED_COMMANDS = ["gh", "security", "git-credential-osxkeychain"];
 
 // Mach services needed for user lookup, DNS, TLS trust and logging. Everything else is denied: Keychain,
@@ -77,6 +82,14 @@ function pilotRules({ denyRead, allowRead }) {
 `;
 }
 
+// One rule with an exception rather than a deny and an allow: an allow could reopen a store that another rule closes.
+// The metadata of the folder itself is needed to resolve paths below it.
+function zedRules(hs) {
+  return withReal(hs.map((h) => path.join(h, ZED_DATA))).map((p) => `(deny file-read* (require-all (subpath ${q(p)}) (require-not (literal ${q(p)})) (require-not (subpath ${q(path.join(p, ZED_AGENTS))}))))
+(deny file-read-data (literal ${q(p)}))
+`).join("");
+}
+
 // `pilot` closes directories and reopens parts of them; every other denial comes after it and wins. The options after allowLocalhost serve the site steps (lib/site.js) only.
 // Listening is refused, or code that outlives its run could pose as a local service to a later one.
 function buildProfile({ runDir, denyRead = [], pilot = null, allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], listenPort = null, unixSockets = [], denyExec = [], env = process.env }) {
@@ -104,7 +117,7 @@ ${withReal(allowWrite).map((p) => `(allow file-write* (subpath ${q(p)}))\n`).joi
 
 ${pilot ? pilotRules(pilot) : ""}; credentials
 (deny file-read* ${withReal(reads).map((p) => `(subpath ${q(p)})`).join(" ")})
-(deny file-read* (regex #"^/(opt/homebrew|usr/local)/var/(mysql|postgresql[^/]*|db/redis)(/|$)"))
+${zedRules(hs)}(deny file-read* (regex #"^/(opt/homebrew|usr/local)/var/(mysql|postgresql[^/]*|db/redis)(/|$)"))
 (deny process-exec* (regex #"/(${names})$"))
 (deny process-exec* ${binaries.map((p) => `(literal ${q(p)})`).join(" ")})
 (deny file-read-data ${binaries.map((p) => `(literal ${q(p)})`).join(" ")})

@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const { sh, positiveNumber, envNames, log, slug } = require("./util");
 const { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS } = require("./sandbox");
-const { createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
+const { checkTopLevel, findBase, createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
 const { buildPrompt, agentKind, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
 const { runAcp } = require("./acp");
 const { runsDirOf, runId, planClean, clean } = require("./records");
@@ -42,6 +42,7 @@ const interruptRun = () => { if (current) current(); };
 async function runIssue(n, rawOpts, { retry = false } = {}) {
   const repoDir = fs.realpathSync(path.resolve(rawOpts["repo-dir"] || "."));
   const opts = { ...rawOpts, "repo-dir": repoDir };
+  checkTopLevel(repoDir);
   const common = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: repoDir });
   if (!common.ok) throw new Error("--repo-dir is not a git repo: " + repoDir);
   const { timeoutMs, ...limits } = checkLimits(opts);
@@ -58,11 +59,10 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
   const secretFiles = [path.join(common.out, "config"), ...(opts["env-file"] ? [path.resolve(opts["env-file"])] : [])];
 
   const issue = loadIssue(n, opts);
-  const base = opts.base || "main";
+  const base = findBase(repoDir, opts.base);
+  log(`base: ${base.name} (${base.sha.slice(0, 12)}, ${base.from})`);
   const branch = `issue-${issue.number}-${slug(issue.title)}`;
   const id = runId(repoDir, issue.number);
-  const baseSha = sh("git", ["rev-parse", "--verify", `${base}^{commit}`], { cwd: repoDir });
-  if (!baseSha.ok) throw new Error(`base ${base} not found: ${baseSha.err}`);
   const plan = retry ? planRetry(issue.number, branch, opts) : null;
   const replaced = plan && plan.branch === branch;
   if (!replaced && sh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoDir }).ok) throw new Error(`branch already exists: ${branch} (retry ${issue.number} replaces an earlier run; delete the branch if it is not from one)`);
@@ -97,7 +97,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
     record.worktree = clone;
     save();
     for (const d of ["tmp", "claude"]) fs.mkdirSync(path.join(runDir, d), { recursive: true });
-    createClone({ repoDir, clone, branch, baseSha: baseSha.out });
+    createClone({ repoDir, clone, branch, baseSha: base.sha });
     tell();
     const promptFile = path.join(runsDir, id + ".prompt.md");
     const prompt = buildPrompt(issue, repoDir) + (agentIs === "acp" ? acpNote(toolRules(opts)) : "");
@@ -137,13 +137,13 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
     record.commits = 0;
     let importError = null;
     let files = [];
-    if (sha !== baseSha.out) {
+    if (sha !== base.sha) {
       try {
         if (!sha) throw new Error("the run branch is gone from the clone");
-        record.commits = await importBranch({ inClone, repoDir, runDir, branch, baseSha: baseSha.out, sha, issueNumber: issue.number });
+        record.commits = await importBranch({ inClone, repoDir, runDir, branch, baseSha: base.sha, sha, issueNumber: issue.number });
         record.head = sha; // the runner made this branch: clean may delete it while it is still here
         save();
-        files = changedFiles(repoDir, baseSha.out, sha);
+        files = changedFiles(repoDir, base.sha, sha);
       } catch (e) { importError = e.message; }
     }
     // After the import, so the site gets exactly the commit that would be pushed. Skipped when it would not be pushed anyway.
@@ -164,7 +164,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
       log(`not pushing ${branch}: it changes ${reviewFiles.join(", ")}`);
     } else record.status = "ready";
     if (importError) record.error = importError;
-    if (record.status === "ready" && opts.pr) publish(record, { branch, base, issue, toolConfigFiles }, opts);
+    if (record.status === "ready" && opts.pr) publish(record, { branch, base: base.name, issue, toolConfigFiles }, opts);
   } catch (e) {
     record.status = "error";
     record.error = e.message;
@@ -193,7 +193,12 @@ function planRetry(n, branch, opts) {
 function publish(record, what, opts) {
   const ref = `refs/heads/${what.branch}`;
   const p = sh("git", ["push", "--no-recurse-submodules", "-u", "origin", `${ref}:${ref}`], { cwd: opts["repo-dir"] });
-  if (!p.ok) { record.status = "push_failed"; record.error = p.err; return; }
+  if (!p.ok) {
+    record.status = "push_failed";
+    record.error = p.err;
+    log(`could not push ${what.branch}; git's message is in the record under "error". If git's saved GitHub login is not the one gh uses, run this in ${opts["repo-dir"]}:\n  git config credential.helper ""\n  git config --add credential.helper '!gh auth git-credential'`);
+    return;
+  }
   const pr = createDraftPr(what, opts);
   record.status = pr.ok ? "pr_opened" : "pr_failed";
   record.pr = pr.ok ? pr.out : pr.err;

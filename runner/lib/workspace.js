@@ -16,6 +16,36 @@ function git(cwd, args, env = {}) {
   return r.out;
 }
 
+// Runs, their directory and their records are named after the repository's own folder, so a folder inside it will not do.
+function checkTopLevel(repoDir) {
+  const r = sh("git", ["rev-parse", "--is-inside-work-tree", "--show-prefix"], { cwd: repoDir });
+  const [inside, prefix] = r.out.split("\n");
+  if (!r.ok || inside !== "true") throw new Error("--repo-dir is not a git repo with a working tree: " + repoDir);
+  if (prefix) throw new Error(`--repo-dir is not the top level of its repository: ${repoDir} (use ${sh("git", ["rev-parse", "--show-toplevel"], { cwd: repoDir }).out})`);
+}
+
+// What a run starts from: --base, else the branch origin/HEAD names, else the current branch. `name` is the branch a pull
+// request goes to. origin/HEAD is as fresh as the last fetch, and leaves out local commits that were not pushed.
+function findBase(repoDir, wanted) {
+  const commit = (rev) => sh("git", ["rev-parse", "--verify", `${rev}^{commit}`], { cwd: repoDir });
+  const branchOf = (ref, prefix) => {
+    const r = sh("git", ["symbolic-ref", "--quiet", ref], { cwd: repoDir });
+    return r.ok && r.out.startsWith(prefix) ? r.out.slice(prefix.length) : null;
+  };
+  if (wanted !== undefined) {
+    if (typeof wanted !== "string") throw new Error("--base needs a branch");
+    const r = commit(wanted);
+    if (!r.ok) throw new Error(`base ${wanted} not found: ${r.err}`);
+    return { name: wanted, sha: r.out, from: "--base" };
+  }
+  for (const [ref, prefix, from] of [["refs/remotes/origin/HEAD", "refs/remotes/origin/", "origin/HEAD"], ["HEAD", "refs/heads/", "the current branch"]]) {
+    const name = branchOf(ref, prefix);
+    const r = name && commit(prefix + name);
+    if (r && r.ok) return { name, sha: r.out, from };
+  }
+  throw new Error("no base: there is no usable origin/HEAD and no current branch; pass --base <branch>");
+}
+
 // Git runs here outside the sandbox. That is safe only because the run dir is new and no sandboxed process has ever
 // been allowed to write in it: a leftover process from an earlier run can write only in that run's own directory.
 function createClone({ repoDir, clone, branch, baseSha }) {
@@ -102,4 +132,4 @@ function changedFiles(repoDir, baseSha, sha) {
   return [...new Set(r.out.split("\0").map((p) => p.replace(/^\n+/, "")).filter(Boolean))].sort();
 }
 
-module.exports = { copyBundle, changedFiles, createClone, commitLeftovers, branchSha, importBranch, deleteBranch };
+module.exports = { checkTopLevel, findBase, copyBundle, changedFiles, createClone, commitLeftovers, branchSha, importBranch, deleteBranch };

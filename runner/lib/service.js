@@ -10,6 +10,7 @@ const { buildEnv, CLAUDE_AUTH_VARS } = require("./sandbox");
 const { agentKind } = require("./agent");
 const { readEnvFile } = require("./envfile");
 const { runsDirOf } = require("./records");
+const { checkTopLevel } = require("./workspace");
 const { checkWatch } = require("./watch");
 
 const VALUE_FLAGS = ["repo", "base", "label", "trusted", "interval", "verify", "agent", "acp-cmd", "agent-cmd", "tools", "model", "max-turns",
@@ -43,7 +44,7 @@ function buildPlist(opts) {
   const novalue = [...VALUE_FLAGS, ...PATH_FLAGS].find((k) => opts[k] === true);
   if (novalue) throw new Error(`--${novalue} needs a value`);
   const repoDir = opts["repo-dir"];
-  if (!sh("git", ["rev-parse", "--git-dir"], { cwd: repoDir }).ok) throw new Error("--repo-dir is not a git repo: " + repoDir);
+  checkTopLevel(repoDir);
 
   const fileEnv = opts["env-file"] ? readEnvFile(opts["env-file"]) : {};
   const passEnv = ["pass-env", "agent-env"].flatMap((flag) => envNames(opts, flag));

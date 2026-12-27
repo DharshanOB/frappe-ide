@@ -259,3 +259,64 @@ test("a run that fails while creating its directory gives its budget back", (t) 
   assert.match(r.stderr, /ENAMETOOLONG/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.runs, "daily-usage.json"), "utf8")).spentUsd, 0);
 });
+
+test("the base defaults to origin/HEAD, then to the current branch", (t) => {
+  const f = fixture(t);
+  git(f.src, "branch", "-m", "main", "develop");
+  const one = f.run(COMMIT);
+  assert.equal(one.record && one.record.status, "ready", one.stderr);
+  assert.match(one.stderr, /base: develop \([0-9a-f]{12}, the current branch\)/);
+
+  git(f.src, "push", "-q", "origin", "develop:trunk");
+  git(f.src, "fetch", "-q", "origin");
+  git(f.src, "remote", "set-head", "origin", "trunk");
+  const trunk = git(f.src, "rev-parse", "origin/trunk");
+  git(f.src, "commit", "-q", "--allow-empty", "-m", "not pushed");
+  const run = (n, ...args) => f.cli("run", String(n), "--issue-file", f.issue(n), "--agent-cmd", COMMIT, ...args);
+  const two = run(8, "--pr");
+  assert.equal(two.record && two.record.status, "pr_opened", two.stderr);
+  assert.match(two.stderr, /base: trunk \([0-9a-f]{12}, origin\/HEAD\)/);
+  assert.equal(git(f.src, "rev-parse", "issue-8-add-thing~1"), trunk);
+  assert.match(f.calls(), /pr create .*--base trunk /);
+
+  const three = run(9, "--base", "develop");
+  assert.match(three.stderr, /base: develop \([0-9a-f]{12}, --base\)/);
+  assert.equal(git(f.src, "rev-parse", "issue-9-add-thing~1"), git(f.src, "rev-parse", "develop"));
+
+  // origin/HEAD can name a branch that was never fetched or is gone
+  git(f.src, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone");
+  assert.match(run(10).stderr, /base: develop .*the current branch/);
+  git(f.src, "checkout", "-q", "--detach");
+  const four = run(11);
+  assert.equal(four.status, 1);
+  assert.match(four.stderr, /--base/);
+});
+
+test("--repo-dir must be the top level of a repository", (t) => {
+  const f = fixture(t);
+  const top = f.src;
+  fs.mkdirSync(path.join(top, "sub"));
+  for (const [dir, why] of [["sub", /not the top level.*sub/], [".git", /not a git repo/]]) {
+    f.src = path.join(top, dir);
+    for (const r of [f.run(COMMIT), f.cli("watch", "--once", "--agent-cmd", "true"), f.cli("service", "install", "--print", "--agent-cmd", "true")]) {
+      assert.equal(r.status, 1, dir);
+      assert.match(r.stderr, why);
+    }
+  }
+  assert.equal(fs.existsSync(f.runs), false, "no run was counted");
+  assert.equal(f.calls(), "");
+});
+
+test("a failed push names the usual cause", (t) => {
+  const f = fixture(t);
+  git(f.src, "remote", "set-url", "origin", path.join(f.root, "missing.git"));
+  const r = f.run(COMMIT, "--pr");
+  assert.equal(r.record.status, "push_failed", r.stderr);
+  assert.match(r.stderr, /could not push[^]*credential\.helper ""[^]*--add credential\.helper '!gh auth git-credential'/);
+});
+
+test("the prompt says that the editor's tools are not available", (t) => {
+  const f = fixture(t);
+  f.run("true");
+  assert.match(fs.readFileSync(path.join(f.runs, "src-issue-7.prompt.md"), "utf8"), /`frappe_\*` and `pilot_\*` tools.*not available/);
+});
