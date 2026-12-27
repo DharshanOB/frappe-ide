@@ -51,6 +51,13 @@ function doctypeFiles(bench) {
   return out;
 }
 
+// ---------- gh arguments ----------
+// Nothing from a caller may be read by `gh` as a flag.
+const invalid = (label, value) => { throw new Error(`Invalid ${label}: ${JSON.stringify(value)}`); };
+const word = (value, label) => (typeof value === "string" && value && !value.startsWith("-") ? value : invalid(label, value));
+const positive = (value, label) => (Number.isSafeInteger(value) && value > 0 ? String(value) : invalid(label, value));
+const STATES = ["open", "closed", "all"];
+
 // ---------- tools ----------
 const REPO_PROP = { type: "string", description: "owner/name. Defaults to the repo of the current directory." };
 const BENCH_PROP = { type: "string", description: "Path to the bench. Defaults to the project context, then $FRAPPE_BENCH_PATH, then the cwd." };
@@ -58,12 +65,15 @@ const NO_BENCH = "No bench found. Set bench_path, frappe_set_context or $FRAPPE_
 const tools = {
   frappe_list_issues: {
     description: "List GitHub issues (the task list) for a repository.",
-    inputSchema: { type: "object", properties: { repo: REPO_PROP, state: { type: "string", enum: ["open", "closed", "all"] }, labels: { type: "array", items: { type: "string" } }, assignee: { type: "string" }, limit: { type: "number" } } },
+    inputSchema: { type: "object", properties: { repo: REPO_PROP, state: { type: "string", enum: STATES }, labels: { type: "array", items: { type: "string" } }, assignee: { type: "string" }, limit: { type: "number" } } },
     async handler(a) {
-      const args = ["issue", "list", "--json", "number,title,state,labels,assignees,updatedAt,url", "--state", a.state || "open", "--limit", String(a.limit || 30)];
-      if (a.repo) args.push("--repo", a.repo);
-      if (a.assignee) args.push("--assignee", a.assignee);
-      for (const l of a.labels || []) args.push("--label", l);
+      const { state = "open", limit = 30, labels = [] } = a;
+      if (!STATES.includes(state)) invalid("state", state);
+      if (!Array.isArray(labels)) invalid("labels", labels);
+      const args = ["issue", "list", "--json", "number,title,state,labels,assignees,updatedAt,url", "--state", state, "--limit", positive(limit, "limit")];
+      if (a.repo !== undefined) args.push("--repo", word(a.repo, "repo"));
+      if (a.assignee !== undefined) args.push("--assignee", word(a.assignee, "assignee"));
+      for (const l of labels) args.push("--label", word(l, "label"));
       const r = await run("gh", args);
       return r.ok ? text(JSON.parse(r.stdout)) : fail(r.stderr || "gh failed");
     },
@@ -72,8 +82,8 @@ const tools = {
     description: "Get one GitHub issue with body and comments.",
     inputSchema: { type: "object", properties: { number: { type: "number" }, repo: REPO_PROP }, required: ["number"] },
     async handler(a) {
-      const args = ["issue", "view", String(a.number), "--json", "number,title,state,body,labels,assignees,comments,url"];
-      if (a.repo) args.push("--repo", a.repo);
+      const args = ["issue", "view", positive(a.number, "number"), "--json", "number,title,state,body,labels,assignees,comments,url"];
+      if (a.repo !== undefined) args.push("--repo", word(a.repo, "repo"));
       const r = await run("gh", args);
       return r.ok ? text(JSON.parse(r.stdout)) : fail(r.stderr || "gh failed");
     },
