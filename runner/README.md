@@ -45,7 +45,7 @@ Claude keeps its login in the Keychain, which the sandbox blocks. Set `CLAUDE_CO
 node frappe-runner.js run 42 --repo-dir ~/code/my_app --pilot-bench harness-main --pilot-app my_app --pr
 ```
 
-`--pilot-bench` names a [Pilot](https://github.com/frappe/pilot) bench whose name starts with `harness-`; others are refused. `--pilot-app` is the app's Python package in the repository. The bench must use MariaDB on this Mac and must already have the apps yours requires (`pilot -b harness-main get-app ...`). It does not have to be running.
+`--pilot-bench` names a [Pilot](https://github.com/frappe/pilot) bench whose name starts with `harness-`; others are refused. `--pilot-app` is the app's Python package in the repository. The bench must use MariaDB on this Mac and must already have the apps yours requires (`pilot -b harness-main get-app ...`). It does not have to be running. If your repository is inside a bench, pass `--runs-dir` with a directory outside Pilot.
 
 After the branch is imported, the runner creates `run-<issue>-<random>.localhost`, installs the app from the imported commit, runs `migrate` and `run-tests --app <app>`, and always drops the site without a backup. Any failure, including a failed drop, gives `site_failed` and nothing is pushed. The result is in the record under `site`, the output in `<id>.site.log`. Ctrl-C lets a running `new-site` finish and drops the site before it exits; a second Ctrl-C exits at once. A site left by a crash is dropped by the next run on that bench; if that fails, the run stops and prints the command to use. Runs on one bench wait for each other.
 

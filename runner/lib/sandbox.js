@@ -47,9 +47,20 @@ function findCommands(names, env) {
   return withReal(dirs.flatMap((d) => names.map((n) => path.join(d, n))));
 }
 
-// allowRead reopens parts of denyRead. The options after allowLocalhost serve the site steps (lib/site.js) only.
+function pilotRules({ denyRead, allowRead }) {
+  const open = withReal(allowRead);
+  const parents = [...new Set(open.flatMap((p) => [path.dirname(p), path.dirname(path.dirname(p))]))]; // to resolve paths
+  return `; Pilot
+(deny file-read* ${withReal(denyRead).map((p) => `(subpath ${q(p)})`).join(" ")})
+(allow file-read* ${open.map((p) => `(subpath ${q(p)})`).join(" ")})
+(allow file-read-metadata ${parents.map((p) => `(literal ${q(p)})`).join(" ")})
+
+`;
+}
+
+// `pilot` closes directories and reopens parts of them; every other denial comes after it and wins. The options after allowLocalhost serve the site steps (lib/site.js) only.
 // Listening is refused, or code that outlives its run could pose as a local service to a later one.
-function buildProfile({ runDir, denyRead = [], allowRead = [], allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], listenPort = null, unixSockets = [], denyExec = [], env = process.env }) {
+function buildProfile({ runDir, denyRead = [], pilot = null, allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], listenPort = null, unixSockets = [], denyExec = [], env = process.env }) {
   const root = fs.realpathSync(runDir);
   const hs = homes(env);
   const reads = hs.flatMap((h) => DENIED_HOME_PATHS.map((p) => path.join(h, p))).concat(denyRead);
@@ -72,9 +83,9 @@ function buildProfile({ runDir, denyRead = [], allowRead = [], allowKeychain = f
 (deny file-write-unlink file-write-create (literal ${q(root)}))
 ${withReal(allowWrite).map((p) => `(allow file-write* (subpath ${q(p)}))\n`).join("")}(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))
 
-; credentials
+${pilot ? pilotRules(pilot) : ""}; credentials
 (deny file-read* ${withReal(reads).map((p) => `(subpath ${q(p)})`).join(" ")})
-${allowRead.length ? `(allow file-read* ${withReal(allowRead).map((p) => `(subpath ${q(p)})`).join(" ")})\n(allow file-read-metadata ${withReal(allowRead).map((p) => `(literal ${q(path.dirname(p))}) (literal ${q(path.dirname(path.dirname(p)))})`).join(" ")})\n` : ""}(deny file-read* (regex #"^/(opt/homebrew|usr/local)/var/(mysql|postgresql[^/]*|db/redis)(/|$)"))
+(deny file-read* (regex #"^/(opt/homebrew|usr/local)/var/(mysql|postgresql[^/]*|db/redis)(/|$)"))
 (deny process-exec* (regex #"/(${names})$"))
 (deny process-exec* ${binaries.map((p) => `(literal ${q(p)})`).join(" ")})
 (deny file-read-data ${binaries.map((p) => `(literal ${q(p)})`).join(" ")})

@@ -65,6 +65,14 @@ function siteTarget(opts, env = process.env) {
   return { bench, app, dir, benches, pilot, dbPort, dataDir: mariadbDataDir(dbPort) };
 }
 
+// Every sandbox closes the benches directory, so runs cannot live there. That includes the default runs dir of a repo in a bench.
+function checkRunsDir({ benches }, runsDir) {
+  let existing = runsDir;
+  while (!fs.existsSync(existing)) existing = path.dirname(existing);
+  const dir = path.join(fs.realpathSync(existing), path.relative(existing, runsDir));
+  if (dir === benches || dir.startsWith(benches + path.sep)) throw new Error(`the runs directory ${dir} is inside Pilot's benches directory; pass --runs-dir with a directory elsewhere`);
+}
+
 function mariadbPort(benches) {
   let text = "";
   try { text = fs.readFileSync(path.join(benches, "common_config.toml"), "utf8"); } catch { /* defaults */ }
@@ -75,7 +83,9 @@ function mariadbPort(benches) {
 // MariaDB's files hold every bench's data and the password hashes, and belong to this user, so the sandbox has to hide them.
 // The server's working directory is its data directory. Not finding it is an error, never a reason to go on.
 function mariadbDataDir(port) {
-  const pid = sh("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"]).out.split("\n")[0];
+  const pids = sh("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"]).out.split("\n");
+  if (pids.length > 1) throw new Error(`--pilot-bench: several processes listen on MariaDB's port ${port} (${pids.join(", ")}), so its data directory is not certain`);
+  const [pid] = pids;
   const cwd = /^\d+$/.test(pid) ? /^n(\/.+)$/m.exec(sh("lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"]).out) : null;
   if (!cwd || cwd[1] === "/" || !fs.readdirSync(cwd[1]).some((n) => n === "mysql" || n.startsWith("global_priv"))) {
     throw new Error(`--pilot-bench: cannot find the data directory of the MariaDB server on port ${port}, so it cannot be hidden from the app's code. Is MariaDB running?`);
@@ -231,7 +241,7 @@ async function run({ target, repoDir, gitConfig, branch, sha, issueNumber, runsD
     const work = copyBench({ target, site, appDir, redis, repoDir, branch, sha });
     const untrusted = {
       cwd: path.join(work.root, "sites"),
-      profile: buildProfile({ runDir: appDir, denyRead: [...secrets.denyRead, setupDir, gitConfig], allowRead: secrets.allowRead, localPorts: [work.dbPort, ...redis.ports], denyExec: ["/usr/bin/sudo", "/usr/bin/crontab"] }),
+      profile: buildProfile({ runDir: appDir, pilot: secrets, denyRead: [setupDir, gitConfig], localPorts: [work.dbPort, ...redis.ports], denyExec: ["/usr/bin/sudo", "/usr/bin/crontab"] }),
       env: { ...buildEnv({ runDir: appDir, passEnv }), FRAPPE_BENCH_ROOT: work.root, UV_CACHE_DIR: path.join(appDir, "tmp", "uv"), VIRTUAL_ENV: path.join(work.root, "env"), ...mysqlFlags() },
     };
 
@@ -340,4 +350,4 @@ async function cleanUp(top, setupDir, appDir) {
   if (!fs.existsSync(appDir)) await tryTo(top, () => fs.rmdirSync(top));
 }
 
-module.exports = { siteTarget, pilotSecrets, testOnSite, stopSites, lockBench, STALE_ACCOUNTS };
+module.exports = { siteTarget, checkRunsDir, pilotSecrets, testOnSite, stopSites, lockBench, STALE_ACCOUNTS };

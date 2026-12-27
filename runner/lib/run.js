@@ -7,7 +7,7 @@ const { createClone, commitLeftovers, branchSha, importBranch, changedFiles } = 
 const { buildPrompt, agentCommand, claudeCost } = require("./agent");
 const { loadIssue, createDraftPr } = require("./github");
 const { reserve, settle } = require("./limits");
-const { siteTarget, pilotSecrets, testOnSite } = require("./site");
+const { siteTarget, checkRunsDir, pilotSecrets, testOnSite } = require("./site");
 
 const runsDirOf = (opts) => path.resolve(opts["runs-dir"] || path.join(path.resolve(opts["repo-dir"] || "."), "..", ".frappe-runs"));
 
@@ -38,6 +38,7 @@ async function runIssue(n, rawOpts) {
   const timeoutMs = positiveNumber(opts, "timeout", 1800) * 1000;
   const passEnv = opts["pass-env"] ? String(opts["pass-env"]).split(",").map((s) => s.trim()) : [];
   const target = siteTarget(opts);
+  if (target) checkRunsDir(target, runsDirOf(opts));
   checkIsolation(opts);
 
   const issue = loadIssue(n, opts);
@@ -71,12 +72,11 @@ async function runIssue(n, rawOpts) {
     const prompt = buildPrompt(issue, repoDir);
     fs.writeFileSync(promptFile, prompt);
 
-    const secrets = target ? pilotSecrets(target) : null;
     const useKeychain = Boolean(opts["no-sandbox"] || opts["allow-keychain"]);
     const profile = opts["no-sandbox"] ? null : buildProfile({
       runDir, allowKeychain: useKeychain, allowLocalhost: Boolean(opts["allow-localhost"]),
-      denyRead: [path.join(common.out, "config"), ...(secrets ? secrets.denyRead : [])], // remote URLs can hold tokens
-      allowRead: secrets ? secrets.allowRead : [],
+      denyRead: [path.join(common.out, "config")], // remote URLs can hold tokens
+      pilot: target ? pilotSecrets(target) : null,
     });
     const identity = { name: sh("git", ["config", "user.name"], { cwd: repoDir }).out, email: sh("git", ["config", "user.email"], { cwd: repoDir }).out };
     const envFor = (claudeAuth) => ({

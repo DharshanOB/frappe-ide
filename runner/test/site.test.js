@@ -190,7 +190,7 @@ test("the agent and --verify cannot read Pilot's secrets and get no localhost", 
   }
   const secrets = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
   const port = await new Promise((res) => { const s = net.createServer(); t.after(() => s.close()); s.listen(0, "127.0.0.1", () => res(s.address().port)); });
-  assert.equal((await sandboxed(f, `nc -z -w 2 127.0.0.1 ${port}`, { denyRead: secrets })).ok, false);
+  assert.equal((await sandboxed(f, `nc -z -w 2 127.0.0.1 ${port}`, { pilot: secrets })).ok, false);
 });
 
 test("no site is created when the run would not be pushed anyway", (t) => {
@@ -328,10 +328,10 @@ test("the benches directory is closed except this bench's apps and env", (t) => 
   fs.writeFileSync(path.join(f.bench, "apps", "frappe", "x.py"), "FRAPPESRC");
   // a bench created while the agent runs
   const late = path.join(f.pilot, "benches", "late");
-  const { denyRead, allowRead } = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
+  const pilot = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
   fs.mkdirSync(late);
   fs.writeFileSync(path.join(late, "bench.toml"), "LATE");
-  return sandboxed(f, `cat "${late}/bench.toml" "${f.bench}/pids/x" "${f.bench}/apps/frappe/x.py"; head -1 "${f.bench}/env/bin/python"; ls "${f.pilot}/benches"`, { denyRead, allowRead }).then((r) => {
+  return sandboxed(f, `cat "${late}/bench.toml" "${f.bench}/pids/x" "${f.bench}/apps/frappe/x.py"; head -1 "${f.bench}/env/bin/python"; ls "${f.pilot}/benches"`, { pilot }).then((r) => {
     assert.doesNotMatch(r.out, /LATE|PIDFILE|ssie/);
     assert.match(r.out, /FRAPPESRC/);
     assert.match(r.out, /#!\/bin\/sh/);
@@ -403,4 +403,52 @@ test("a leftover site that cannot be dropped stops the run with the command to u
   assert.equal(r.record.status, "site_failed", r.stderr);
   assert.match(r.record.site.error, new RegExp(`${old}.*pilot -b harness-t drop-site ${old} --no-backup`, "s"));
   assert.ok(!f.pilotCalls().some((c) => c.includes("new-site")));
+});
+
+test("reopening the bench's apps does not reopen the repository's git config or the setup directory", (t) => {
+  const f = pilotFixture(t);
+  const repo = path.join(f.bench, "apps", "my_app");
+  fs.renameSync(f.src, repo);
+  f.src = repo;
+  git(repo, "config", "remote.origin.url", "https://user:REPOTOKEN@example.test/x.git");
+  const read = `cat "${repo}/.git/config"; cat "${repo}/README.md"`;
+  const r = f.site(`${read}; ${hook("run-tests", `${read}; ls "$FRAPPE_BENCH_ROOT/../../setup" && echo setup listed; true`)}`, "--verify", `${read}; true`);
+  assert.equal(r.record.status, "ready", r.stderr);
+  const id = "my_app-issue-7";
+  for (const out of [fs.readFileSync(path.join(f.runs, id + ".log"), "utf8"), r.record.verify.output, fs.readFileSync(path.join(f.runs, id + ".site.log"), "utf8")]) {
+    assert.match(out, /\.git\/config: Operation not permitted/);
+    assert.match(out, /^app$/m, "the rest of apps is readable");
+    assert.doesNotMatch(out, /REPOTOKEN|setup listed/);
+  }
+});
+
+test("denials win over reopened directories", async (t) => {
+  const f = pilotFixture(t);
+  const secrets = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
+  const inApps = path.join(f.bench, "apps", "secret");
+  fs.writeFileSync(inApps, "INAPPS");
+  const r = await sandboxed(f, `cat "${inApps}"`, { pilot: secrets, denyRead: [inApps] });
+  assert.doesNotMatch(r.out, /INAPPS/);
+  assert.match(r.err, /Operation not permitted/);
+});
+
+test("a runs directory inside Pilot's benches is refused before anything is created", (t) => {
+  const f = pilotFixture(t);
+  for (const d of [path.join(f.pilot, "benches", "ssie", "runs", "x"), path.join(f.bench, "apps", ".frappe-runs")]) {
+    f.runs = d;
+    for (const r of [f.site(COMMIT), f.cli("watch", "--once", "--agent-cmd", "true", ...f.app())]) {
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /runs directory .* is inside Pilot's benches directory.*--runs-dir/);
+    }
+    assert.equal(fs.existsSync(d), false);
+  }
+});
+
+test("several processes on MariaDB's port are refused", (t) => {
+  const f = pilotFixture(t);
+  const lsof = path.join(f.bin, "lsof");
+  fs.writeFileSync(lsof, fs.readFileSync(lsof, "utf8").replace("echo 4242", "echo 4242; echo 4343"));
+  const r = f.site(COMMIT);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /several processes.*4242, 4343/);
 });
