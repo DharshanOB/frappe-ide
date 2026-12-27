@@ -5,7 +5,7 @@ Framing: a **Frappe development harness for human developers and AI agents**, no
 ## Stated by the user
 
 1. Frappe-specific development environment (IDE or harness).
-2. Frappe Pilot integration. Unclear: no official product by that name found; to confirm which Pilot.
+2. Frappe Pilot integration: https://github.com/frappe/pilot (bench and site manager, installed at ~/pilot).
 3. GitHub issues shown as tasks.
 4. ACP support (Agent Client Protocol, assumed: the editor-to-agent protocol used by Zed and T3 Code) so any ACP agent can work in the harness.
 5. Autonomous runs triggered from a GitHub issue: an agent picks up an issue, works on it, and reports back.
