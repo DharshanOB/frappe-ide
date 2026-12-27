@@ -46,8 +46,8 @@
 - [~] E5 Agent rules, `frappe_app_overview`. Not verified: an agent using them in Zed
 
 ## F. Project and release
-- [ ] F1 Push `dev` to ShuryaR/Frappe-AI-IDE and this repository to ShuryaR/frappe-ide. The clone commands in setup.md work only after that
-- [ ] F2 Track these as GitHub issues (issues are disabled on the fork)
+- [x] F1 Pushed: `dev` to ShuryaR/Frappe-AI-IDE, and this repository to ShuryaR/frappe-ide (private)
+- [x] F2 Open and unverified tasks are issues on ShuryaR/frappe-ide (issues are disabled on the fork)
 - [~] F3 Name, icon, separate app identifier. Nobody has looked at the window, menu or Dock icon yet. Many texts and logos inside the app still say Zed: [branding.md](branding.md)
 - [~] F4 LICENSE and NOTICE here, FORK.md in the fork. Missing: a third-party license list for the app
 - [~] F5 Upstream sync script. Not verified: on the real fork

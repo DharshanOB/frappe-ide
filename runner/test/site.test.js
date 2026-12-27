@@ -77,6 +77,14 @@ esac
   return f;
 }
 
+// siteTarget runs `lsof` from this process's PATH: use the fixture's, so no real MariaDB is needed.
+function fixtureSecrets(f) {
+  const PATH = process.env.PATH;
+  process.env.PATH = f.env.PATH;
+  try { return pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env)); }
+  finally { process.env.PATH = PATH; }
+}
+
 const hook = (cmd, script) => `${APP}; cat > hook-${cmd}.sh <<'EOS'\n${script}\nEOS\ngit add . && git commit -qm app`;
 
 test("a run is installed, migrated and tested on a new site, which is then dropped without a backup", (t) => {
@@ -188,7 +196,7 @@ test("the agent and --verify cannot read Pilot's secrets and get no localhost", 
     assert.match(out, /Operation not permitted/);
     assert.doesNotMatch(out, /ROOTPW|SSIE|BENCHTOML/);
   }
-  const secrets = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
+  const secrets = fixtureSecrets(f);
   const port = await new Promise((res) => { const s = net.createServer(); t.after(() => s.close()); s.listen(0, "127.0.0.1", () => res(s.address().port)); });
   assert.equal((await sandboxed(f, `nc -z -w 2 127.0.0.1 ${port}`, { pilot: secrets })).ok, false);
 });
@@ -328,7 +336,7 @@ test("the benches directory is closed except this bench's apps and env", (t) => 
   fs.writeFileSync(path.join(f.bench, "apps", "frappe", "x.py"), "FRAPPESRC");
   // a bench created while the agent runs
   const late = path.join(f.pilot, "benches", "late");
-  const pilot = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
+  const pilot = fixtureSecrets(f);
   fs.mkdirSync(late);
   fs.writeFileSync(path.join(late, "bench.toml"), "LATE");
   return sandboxed(f, `cat "${late}/bench.toml" "${f.bench}/pids/x" "${f.bench}/apps/frappe/x.py"; head -1 "${f.bench}/env/bin/python"; ls "${f.pilot}/benches"`, { pilot }).then((r) => {
@@ -427,7 +435,7 @@ test("reopening the bench's apps does not reopen the repository's git config or 
 
 test("denials win over reopened directories", async (t) => {
   const f = pilotFixture(t);
-  const secrets = pilotSecrets(siteTarget({ "pilot-bench": "harness-t", "pilot-app": "my_app" }, f.env));
+  const secrets = fixtureSecrets(f);
   const inApps = path.join(f.bench, "apps", "secret");
   fs.writeFileSync(inApps, "INAPPS");
   const r = await sandboxed(f, `cat "${inApps}"`, { pilot: secrets, denyRead: [inApps] });
