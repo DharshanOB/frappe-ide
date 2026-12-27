@@ -1,0 +1,66 @@
+{
+  "Frappe controller": {
+    "prefix": "fcontroller",
+    "body": [
+      "import frappe",
+      "from frappe.model.document import Document",
+      "",
+      "",
+      "class ${1:DocTypeName}(Document):",
+      "\tdef validate(self):",
+      "\t\t$0"
+    ],
+    "description": "Frappe DocType controller"
+  },
+  "Frappe whitelisted method": {
+    "prefix": "fwhitelist",
+    "body": [
+      "@frappe.whitelist()",
+      "def ${1:method_name}(${2:arg}):",
+      "\t$0"
+    ],
+    "description": "Whitelisted API method"
+  },
+  "frappe.throw": { "prefix": "fthrow", "body": ["frappe.throw(_(\"${1:message}\"))"], "description": "Raise a user-facing error" },
+  "frappe.get_doc": { "prefix": "fgetdoc", "body": ["frappe.get_doc(\"${1:DocType}\", ${2:name})"], "description": "Load a document" },
+  "frappe.new_doc": {
+    "prefix": "fnewdoc",
+    "body": ["doc = frappe.get_doc({", "\t\"doctype\": \"${1:DocType}\",", "\t$0", "})", "doc.insert()"],
+    "description": "Create and insert a document"
+  },
+  "frappe.db.get_value": { "prefix": "fgetvalue", "body": ["frappe.db.get_value(\"${1:DocType}\", ${2:filters}, \"${3:fieldname}\")"], "description": "Fetch a single value" },
+  "frappe.get_all": {
+    "prefix": "fgetall",
+    "body": ["frappe.get_all(", "\t\"${1:DocType}\",", "\tfilters={${2}},", "\tfields=[\"${3:name}\"],", ")"],
+    "description": "Query documents"
+  },
+  "frappe.db.exists": { "prefix": "fexists", "body": ["frappe.db.exists(\"${1:DocType}\", ${2:name})"], "description": "Existence check" },
+  "Frappe doc_events hook": {
+    "prefix": "fdocevents",
+    "body": ["doc_events = {", "\t\"${1:DocType}\": {", "\t\t\"${2:validate}\": \"${3:app.module.function}\",", "\t}", "}"],
+    "description": "hooks.py doc_events entry"
+  },
+  "Frappe scheduler_events hook": {
+    "prefix": "fscheduler",
+    "body": ["scheduler_events = {", "\t\"${1:daily}\": [", "\t\t\"${2:app.module.function}\"", "\t]", "}"],
+    "description": "hooks.py scheduler_events entry"
+  },
+  "Frappe patch": {
+    "prefix": "fpatch",
+    "body": ["import frappe", "", "", "def execute():", "\t$0"],
+    "description": "Patch file skeleton (register in patches.txt)"
+  },
+  "Frappe test case": {
+    "prefix": "ftest",
+    "body": [
+      "import frappe",
+      "from frappe.tests.utils import FrappeTestCase",
+      "",
+      "",
+      "class Test${1:DocTypeName}(FrappeTestCase):",
+      "\tdef test_${2:something}(self):",
+      "\t\t$0"
+    ],
+    "description": "FrappeTestCase skeleton"
+  }
+}

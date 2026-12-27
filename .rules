@@ -1,0 +1,9 @@
+# Frappe development rules (read by Zed agents)
+
+- Use the `frappe-tools` MCP tools first: `frappe_get_issue` for the task, `frappe_doctype_info` before touching a DocType, `frappe_bench` for migrate/tests.
+- Never edit a DocType's `.json` by hand if the Frappe UI/`bench` can generate it; if you must, keep field order and `modified` timestamps consistent and run `bench migrate`.
+- Server code: validate in `validate()`, not in the client script. Wrap user-facing strings in `_()` / `__()`.
+- Whitelisted methods must check permissions (`frappe.has_permission` / `doc.check_permission`).
+- Schema changes need a patch in `patches.txt`.
+- Add or update a `FrappeTestCase` for each behaviour change and run `bench --site <site> run-tests --app <app>`.
+- Work from the GitHub issue: branch `issue-<number>-<slug>`, reference `Fixes #<number>` in the commit.

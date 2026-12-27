@@ -1,0 +1,28 @@
+{
+  "Frappe form script": {
+    "prefix": "fform",
+    "body": ["frappe.ui.form.on(\"${1:DocType}\", {", "\trefresh(frm) {", "\t\t$0", "\t},", "});"],
+    "description": "Client script for a DocType form"
+  },
+  "Frappe field trigger": {
+    "prefix": "ffield",
+    "body": ["${1:fieldname}(frm) {", "\t$0", "},"],
+    "description": "Field change handler inside frappe.ui.form.on"
+  },
+  "frappe.call": {
+    "prefix": "fcall",
+    "body": ["frappe.call({", "\tmethod: \"${1:app.module.method}\",", "\targs: {${2}},", "\tcallback(r) {", "\t\t$0", "\t},", "});"],
+    "description": "Call a whitelisted server method"
+  },
+  "frm.add_custom_button": {
+    "prefix": "fbutton",
+    "body": ["frm.add_custom_button(__(\"${1:Label}\"), () => {", "\t$0", "}, __(\"${2:Actions}\"));"],
+    "description": "Custom form button"
+  },
+  "frm.set_query": {
+    "prefix": "fsetquery",
+    "body": ["frm.set_query(\"${1:fieldname}\", () => {", "\treturn { filters: { ${2} } };", "});"],
+    "description": "Filter a Link field"
+  },
+  "frappe.msgprint": { "prefix": "fmsg", "body": ["frappe.msgprint(__(\"${1:message}\"));"], "description": "Show a message dialog" }
+}

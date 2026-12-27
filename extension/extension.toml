@@ -1,0 +1,11 @@
+id = "frappe-ide"
+name = "Frappe IDE"
+version = "0.0.1"
+schema_version = 1
+authors = ["ShuryaR"]
+description = "Frappe development tools for Zed: snippets plus an MCP server exposing GitHub issues, DocType metadata and bench commands to agents."
+repository = "https://github.com/ShuryaR/Frappe-AI-IDE"
+
+snippets = ["./snippets/python.json", "./snippets/javascript.json"]
+
+[context_servers.frappe-tools]
