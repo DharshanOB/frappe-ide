@@ -1,0 +1,162 @@
+// Frappe Pilot integration: locate Pilot's benches, decide which may be changed, and the pilot_* tools.
+// Design notes: docs/pilot-integration.md
+"use strict";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const START_GRACE_MS = 1500;
+
+// `drop-site` matches NAME, but Pilot treats it anywhere in a frappe call as a request to drop.
+function isName(s) { return typeof s === "string" && NAME.test(s) && s !== "drop-site"; }
+function checkName(value, label) {
+  if (!isName(value)) throw new Error(`Invalid ${label}: ${JSON.stringify(value)}`);
+  return value;
+}
+const realpath = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+
+// Like Pilot itself, the benches directory is found relative to the resolved executable.
+function locatePilot() {
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(path.isAbsolute);
+  dirs.push(path.join(os.homedir(), "pilot", "bin"));
+  for (const d of dirs) {
+    const exe = path.join(d, "pilot");
+    try { fs.accessSync(exe, fs.constants.X_OK); } catch { continue; }
+    const benches = path.join(path.dirname(path.dirname(realpath(exe))), "benches");
+    if (fs.existsSync(benches)) return { exe, benches: realpath(benches) };
+  }
+  return null;
+}
+function requirePilot() {
+  const p = locatePilot();
+  if (!p) throw new Error("Frappe Pilot not found (no `pilot` with a benches directory on PATH or in ~/pilot/bin).");
+  return p;
+}
+
+function writableName(name) {
+  const listed = (process.env.FRAPPE_WRITABLE_BENCHES || "").split(",").map((s) => s.trim());
+  return name.startsWith("harness-") || listed.includes(name);
+}
+// A link such as benches/harness-x -> ssie must not make ssie writable.
+const isCanonical = (benches, name) => realpath(path.join(benches, name)) === path.join(benches, name);
+const isWritable = (benches, name) => writableName(name) && isCanonical(benches, name);
+
+const notWritable = (name) =>
+  new Error(`Bench '${name}' is not writable. Only benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES may be changed.`);
+
+const firstSegment = (parent, child) => {
+  const rel = path.relative(parent, child);
+  return !rel || rel.startsWith("..") || path.isAbsolute(rel) ? null : rel.split(path.sep)[0];
+};
+
+// Is `bench` managed by Pilot? null = plain bench. `exe` is null for a bench.toml outside the known benches directory.
+function pilotBenchFor(bench) {
+  const real = realpath(bench);
+  const pilot = locatePilot();
+  if (pilot) {
+    const name = firstSegment(pilot.benches, real);
+    if (name) return { name, exe: pilot.exe, writable: isWritable(pilot.benches, name) };
+    const linked = firstSegment(pilot.benches, path.resolve(bench));
+    if (linked) return { name: linked, exe: pilot.exe, writable: false };
+  }
+  if (!fs.existsSync(path.join(real, "bench.toml"))) return null;
+  const name = path.basename(real);
+  return { name, exe: null, writable: writableName(name) };
+}
+
+function existingBench(value) {
+  const pilot = requirePilot();
+  const name = checkName(value, "bench");
+  const dir = path.join(pilot.benches, name);
+  // `all` means every bench to Pilot.
+  if (name === "all" || !fs.existsSync(path.join(dir, "bench.toml"))) throw new Error(`No Pilot bench named '${name}'.`);
+  return { ...pilot, name, dir };
+}
+function writableBench(value) {
+  const b = existingBench(value);
+  if (!isWritable(b.benches, b.name)) throw notWritable(b.name);
+  return b;
+}
+
+function isRunning(dir) {
+  const pid = Number.parseInt(readOr(path.join(dir, "pids", "bench.pid")), 10);
+  if (!(pid > 0)) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+function readOr(file, fallback = "") { try { return fs.readFileSync(file, "utf8"); } catch { return fallback; } }
+
+// `pilot start` runs in the foreground, so it is detached with its output in a log file.
+const started = new Map();
+const isAlive = (child) => !!child && child.exitCode === null && child.signalCode === null;
+
+function startBench(b) {
+  if (isAlive(started.get(b.name)) || isRunning(b.dir)) throw new Error(`Bench '${b.name}' is already running or starting.`);
+  const log = path.join(b.dir, "logs", "pilot-start.log");
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const fd = fs.openSync(log, "w");
+  const child = spawn(b.exe, ["-b", b.name, "start"], { cwd: b.dir, detached: true, stdio: ["ignore", fd, fd], env: { ...process.env, PYTHONUNBUFFERED: "1" } });
+  fs.closeSync(fd);
+  started.set(b.name, child);
+  child.unref();
+  return new Promise((resolve, reject) => {
+    const failed = (why) => reject(new Error(`pilot start ${why}\n${readOr(log).slice(-2000)}`));
+    const timer = setTimeout(() => resolve({ ok: true, bench: b.name, pid: child.pid, log }), START_GRACE_MS);
+    child.on("error", (e) => { clearTimeout(timer); started.delete(b.name); failed(e.message); });
+    child.on("exit", (code) => { clearTimeout(timer); failed(`exited with code ${code}`); });
+  });
+}
+
+function pilotTools({ run, text, fail }) {
+  const BENCH = { type: "string", description: "Pilot bench name (see pilot_list_benches)." };
+  const SITE = { type: "string", description: "Site name, e.g. dev.localhost." };
+  const RULE = " Only for benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES.";
+  const tool = (description, properties, handler) =>
+    ({ description, inputSchema: { type: "object", properties, required: Object.keys(properties).filter((k) => k !== "apps") }, handler });
+  const exec = async (b, args, timeout) => {
+    const r = await run(b.exe, ["-b", b.name, ...args], { cwd: b.benches, timeout });
+    const out = { ok: r.ok, command: ["pilot", "-b", b.name, ...args].join(" "), stdout: r.stdout.slice(-8000), stderr: r.stderr.slice(-4000) };
+    return r.ok ? text(out) : fail(JSON.stringify(out, null, 2));
+  };
+
+  return {
+    pilot_list_benches: tool("List Frappe Pilot benches, whether each is running, and whether agents may change it.", {}, async () => {
+      const { exe, benches } = requirePilot();
+      const r = await run(exe, ["ls"], { cwd: benches });
+      if (!r.ok) return fail(r.stderr || "pilot ls failed");
+      const names = fs.readdirSync(benches).filter((n) => fs.existsSync(path.join(benches, n, "bench.toml"))).sort();
+      return text({
+        benches_dir: benches,
+        benches: names.map((n) => ({ name: n, writable: isWritable(benches, n), running: isRunning(path.join(benches, n)) })),
+        pilot_ls: r.stdout.replace(/\x1b\[[0-9;]*m/g, ""),
+      });
+    }),
+    pilot_list_apps: tool("List the apps in a Pilot bench.", { bench: BENCH },
+      async (a) => exec(existingBench(a.bench), ["list-apps"])),
+    pilot_list_site_apps: tool("List the apps installed on a site of a Pilot bench.", { bench: BENCH, site: SITE },
+      async (a) => exec(existingBench(a.bench), ["list-site-apps", checkName(a.site, "site")])),
+    pilot_new_site: tool("Create a site (Administrator password is Pilot's default)." + RULE,
+      { bench: BENCH, site: SITE, apps: { type: "array", items: { type: "string" }, description: "Apps to install on it." } },
+      async (a) => {
+        const b = writableBench(a.bench);
+        const apps = (a.apps || []).map((x) => checkName(x, "app"));
+        return exec(b, ["new-site", checkName(a.site, "site"), ...(apps.length ? ["--apps", ...apps] : [])], 600000);
+      }),
+    pilot_install_app: tool("Install an app that is already in the bench on a site." + RULE, { bench: BENCH, site: SITE, app: { type: "string" } },
+      async (a) => exec(writableBench(a.bench), ["install-app", checkName(a.site, "site"), checkName(a.app, "app")], 600000)),
+    pilot_start: tool("Start a bench's development processes in the background; returns the pid and log file." + RULE, { bench: BENCH },
+      async (a) => text(await startBench(writableBench(a.bench)))),
+    pilot_stop: tool("Stop a running bench." + RULE, { bench: BENCH }, async (a) => {
+      const b = writableBench(a.bench);
+      // Without a pid file Pilot stops whatever listens on the bench's ports, which may be another bench.
+      if (fs.existsSync(path.join(b.dir, "pids", "bench.pid"))) return exec(b, ["stop"]);
+      const child = started.get(b.name);
+      if (!isAlive(child)) return fail(`Bench '${b.name}' is not running.`);
+      child.kill("SIGTERM");
+      return text({ ok: true, stopped: b.name, pid: child.pid });
+    }),
+  };
+}
+
+module.exports = { isName, checkName, pilotBenchFor, notWritable, pilotTools };

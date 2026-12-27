@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 // Frappe IDE MCP server (stdio, newline-delimited JSON-RPC, zero dependencies).
-// Tools: GitHub issues (via `gh`), DocType metadata (reads JSON from a bench), bench commands (allowlisted).
+// Tools: GitHub issues (via `gh`), DocType metadata (reads JSON from a bench), bench commands (allowlisted), Pilot (pilot.js).
 "use strict";
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
+const { checkName, pilotBenchFor, notWritable, pilotTools } = require("./pilot");
 
 const SERVER = { name: "frappe-tools", version: "0.0.1" };
 
 // ---------- helpers ----------
 function run(cmd, args, opts = {}) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { maxBuffer: 20 * 1024 * 1024, timeout: opts.timeout || 120000, cwd: opts.cwd, env: process.env },
-      (err, stdout, stderr) => resolve({ ok: !err, code: err && err.code, stdout: String(stdout), stderr: String(stderr) }));
+    const child = execFile(cmd, args, { maxBuffer: 20 * 1024 * 1024, timeout: opts.timeout || 120000, cwd: opts.cwd, env: process.env },
+      (err, stdout, stderr) => resolve({ ok: !err, code: err && err.code, stdout: String(stdout), stderr: String(stderr) || (err ? err.message : "") }));
+    child.stdin.end(); // a command that prompts fails instead of hanging
   });
 }
 const text = (t) => ({ content: [{ type: "text", text: typeof t === "string" ? t : JSON.stringify(t, null, 2) }] });
@@ -69,6 +71,22 @@ const BENCH_ALLOW = {
   "build": ["build"],
   "run-tests": ["--site", "{site}", "run-tests"],
 };
+const BENCH_MUTATING = ["migrate", "clear-cache", "build", "run-tests"];
+
+// The command to run for a `frappe_bench` call: Pilot for Pilot benches, else bench.
+function benchInvocation(bench, command, args, site) {
+  const pilot = pilotBenchFor(bench);
+  if (!pilot) return { cmd: "bench", args };
+  if (BENCH_MUTATING.includes(command) && !pilot.writable) throw notWritable(pilot.name);
+  // Pilot reads -b/--bench and drop-site from anywhere in the arguments.
+  if (args.some((x) => /^(-b|--bench)|^drop-site$/.test(x))) throw new Error("Unsafe extra_args");
+  if (!pilot.exe) throw new Error(`Bench '${pilot.name}' is a Pilot bench, but its pilot executable was not found.`);
+  checkName(pilot.name, "bench");
+  if (command === "list-apps") {
+    return { cmd: pilot.exe, args: ["-b", pilot.name, ...(site ? ["frappe", "--site", site, ...args] : args)] };
+  }
+  return { cmd: pilot.exe, args: ["-b", pilot.name, "frappe", ...args] };
+}
 
 const tools = {
   frappe_list_issues: {
@@ -123,7 +141,7 @@ const tools = {
     },
   },
   frappe_bench: {
-    description: "Run an allowlisted bench command: " + Object.keys(BENCH_ALLOW).join(", ") + ". Commands needing a site require `site`.",
+    description: "Run an allowlisted bench command (through Pilot for Pilot benches): " + Object.keys(BENCH_ALLOW).join(", ") + ". Commands needing a site require `site`. On Pilot benches, " + BENCH_MUTATING.join("/") + " only work on harness-* or FRAPPE_WRITABLE_BENCHES.",
     inputSchema: { type: "object", properties: { command: { type: "string", enum: Object.keys(BENCH_ALLOW) }, site: { type: "string" }, extra_args: { type: "array", items: { type: "string" }, description: "Extra flags, e.g. ['--app','erpnext'] for run-tests. Must start with '-'." }, bench_path: BENCH_PROP }, required: ["command"] },
     async handler(a) {
       const tpl = BENCH_ALLOW[a.command];
@@ -131,14 +149,18 @@ const tools = {
       const bench = findBench(a.bench_path);
       if (!bench) return fail("No bench found. Set bench_path or $FRAPPE_BENCH_PATH.");
       if (tpl.includes("{site}") && !a.site) return fail("This command needs `site`.");
+      if (a.site !== undefined) checkName(a.site, "site");
       const extra = a.extra_args || [];
       if (extra.some((x) => typeof x !== "string" || (!x.startsWith("-") && !/^[\w.\-/]+$/.test(x)))) return fail("Unsafe extra_args");
       const args = tpl.map((x) => (x === "{site}" ? a.site : x)).concat(extra);
-      const r = await run("bench", args, { cwd: bench, timeout: 600000 });
-      return text({ ok: r.ok, command: "bench " + args.join(" "), stdout: r.stdout.slice(-8000), stderr: r.stderr.slice(-4000) });
+      const inv = benchInvocation(bench, a.command, args, a.site);
+      const r = await run(inv.cmd, inv.args, { cwd: bench, timeout: 600000 });
+      return text({ ok: r.ok, command: [path.basename(inv.cmd), ...inv.args].join(" "), stdout: r.stdout.slice(-8000), stderr: r.stderr.slice(-4000) });
     },
   },
 };
+
+Object.assign(tools, pilotTools({ run, text, fail }));
 
 // ---------- JSON-RPC over stdio ----------
 function send(msg) { process.stdout.write(JSON.stringify(msg) + "\n"); }

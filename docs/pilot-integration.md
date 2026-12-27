@@ -1,0 +1,56 @@
+# Frappe Pilot integration
+
+[Pilot](https://github.com/frappe/pilot) manages benches and sites with one CLI. Every bench lives in `<pilot>/benches/<name>`, has a `bench.toml`, and is addressed with `pilot -b <name> ...`. This page covers how `frappe-tools` uses it (tasks B1-B3 and B5).
+
+## Finding Pilot
+`frappe-tools` takes the first `pilot` on `PATH` (then `~/pilot/bin/pilot`) that has a `benches` directory two levels above the resolved executable, which is how Pilot finds its own benches. Pilot runs under the `python3` on `PATH` and needs 3.11 or newer; macOS's `/usr/bin/python3` is too old and fails with a `TypeError`.
+
+## Which command runs
+| `frappe_bench` | Pilot bench | Other bench |
+|---|---|---|
+| `migrate`, `clear-cache`, `build`, `run-tests`, `version` | `pilot -b <bench> frappe [--site S] <cmd>` | `bench [--site S] <cmd>` |
+| `list-apps` with a site | `pilot -b <bench> frappe --site S list-apps` | `bench list-apps` |
+| `list-apps` without a site | `pilot -b <bench> list-apps` | `bench list-apps` |
+
+A bench is a Pilot bench if its real path is inside Pilot's benches directory. A bench with a `bench.toml` elsewhere is also treated as one for the write rule below.
+
+## Tools
+| Tool | Pilot command | Changes things |
+|---|---|---|
+| `pilot_list_benches` | `ls` | no |
+| `pilot_list_apps` | `-b B list-apps` | no |
+| `pilot_list_site_apps` | `-b B list-site-apps S` | no |
+| `pilot_new_site` | `-b B new-site S [--apps ...]` | yes |
+| `pilot_install_app` | `-b B install-app S A` | yes |
+| `pilot_start` | `-b B start`, detached | yes |
+| `pilot_stop` | `-b B stop` | yes |
+
+There are no tools for drop-site, drop, restore, uninstall-app, remove-app, get-app or setup.
+
+## Safety rules
+- **Write rule.** The four tools that change things, and `migrate`/`build`/`clear-cache`/`run-tests`, work only on a bench named `harness-*` or listed in `FRAPPE_WRITABLE_BENCHES` (comma separated). A symlink named `harness-*` that points at another bench is refused.
+- **Names** (bench, site, app) must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`. The bench name `all` is refused because Pilot reads it as every bench.
+- **Pilot's argument handling.** Pilot takes `-b`/`--bench` from anywhere on the command line (the last one wins) and turns any `frappe` call containing `drop-site` into a site drop. Both are rejected in `extra_args`, and `drop-site` is rejected as a name.
+- **Stop.** Without `pids/bench.pid`, `pilot stop` kills whatever listens on the bench's ports, so `pilot_stop` does not call it then.
+- **No prompts.** Commands get a closed stdin.
+
+These rules guard the MCP tools only. An agent with a shell can call `pilot` directly, and `run-tests` or `migrate` execute app code with your user's permissions.
+
+## Start and stop
+`pilot start` on a development bench stays in the foreground, so `pilot_start` detaches it, writes output to `<bench>/logs/pilot-start.log` and returns after 1.5 s (or with the log tail if it exited). It refuses when `pids/bench.pid` is live, because a second `pilot start` overwrites that file. The bench keeps running after Zed closes; stop it with `pilot_stop` or `pilot -b <bench> stop`. On a bench that is not initialised, Pilot serves its setup wizard and writes a sign-in link to the log.
+
+## Is `pilot dev` suitable for app development?
+Yes, for a developer working on one app in its own repository. `pilot dev setup` creates `benches/dev-<folder>` with a site in developer mode, and symlinks the checkout into `apps/`, so git stays where you work. Each checkout or worktree gets its own bench, and `pilot dev start` also runs the app's `dev` script.
+
+Caveats:
+- The default database is **SQLite**, which differs from a MariaDB production. Pass `--database mariadb` to match. Database and Frappe branch cannot be changed later.
+- The default Frappe branch is `develop` unless the checkout's branch is named `version-N`. On a feature branch, pass `--frappe-branch`.
+- The repository is outside the bench, so the DocType tools and `frappe_bench` cannot find the bench from the repository. Set `FRAPPE_BENCH_PATH` or pass `bench_path`.
+- `dev-*` benches are read-only to agents until added to `FRAPPE_WRITABLE_BENCHES`.
+- The site's login is `Administrator` / `admin`: local use only.
+- It is not for throwaway agent runs: an agent's code would run in the bench of your own checkout. Task B4 uses a separate `harness-*` bench with a new site per run.
+
+## Not covered yet
+- A `pilot dev` tool, and finding a dev bench from the `pilot-bench` record that setup leaves in the repository's git directory.
+- Production benches: `pilot_start` and `pilot_stop` are written for development benches.
+- A 10 minute timeout ends the `pilot` process of a long `new-site` or `install-app`; its child processes may keep running.
