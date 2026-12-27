@@ -170,13 +170,13 @@ const killAll = (all = false) => { for (const abort of [...active, ...(all ? kep
 
 // Runs an untrusted command. `profile` null means --no-sandbox. The command gets its own session, so it has no
 // controlling terminal, and its process group and tracked descendants are killed when it ends or times out.
-// `signal` stops it early. `keepOnKill` exempts it from killAll(), but not from killAll(true): dropping a site must survive the first Ctrl-C.
-function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, signal = null, keepOnKill = false, input = null, onSpawn = null, softSignal = "SIGTERM" }) {
+// `talk(child)` gets the child to hold a conversation over its stdin and stdout. `signal` stops it early. `keepOnKill` exempts it from killAll(), but not from killAll(true): dropping a site must survive the first Ctrl-C.
+function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, signal = null, keepOnKill = false, input = null, talk = null, onSpawn = null, softSignal = "SIGTERM" }) {
   if (profile === undefined) throw new Error("runUntrusted: profile is required"); // never fall back to no sandbox
   return new Promise((resolve) => {
     const [bin, argv] = profile === null ? [cmd, args] : [SANDBOX_EXEC, ["-p", profile, cmd, ...args]];
     const id = crypto.randomUUID();
-    const child = spawn(bin, argv, { cwd, env: { ...env, FRAPPE_RUNNER_ID: id }, detached: true, stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(bin, argv, { cwd, env: { ...env, FRAPPE_RUNNER_ID: id }, detached: true, stdio: [input === null && !talk ? "ignore" : "pipe", "pipe", "pipe"] });
     if (input !== null) child.stdin.on("error", () => {}).end(input);
     if (onSpawn && child.pid) onSpawn(child.pid); // sandbox-exec becomes the command, so this is its pid
     const killGroup = (sig) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* already gone */ } };
@@ -191,6 +191,7 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
     const collect = (k) => (d) => { tail[k] = (tail[k] + d).slice(-1024 * 1024); if (file) file.write(d); };
     child.stdout.setEncoding("utf8").on("data", collect("out"));
     child.stderr.setEncoding("utf8").on("data", collect("err"));
+    if (talk) { child.stdin.on("error", () => {}); talk(child); }
     let timedOut = false;
     let hard;
     let drain;
@@ -213,4 +214,11 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
   });
 }
 
-module.exports = { buildProfile, buildEnv, assertAvailable, runUntrusted, killAll, CLAUDE_AUTH_VARS };
+// Deletes a directory untrusted code could write to. It is emptied inside a sandbox that can write nowhere else, so links
+// swapped in by a surviving process cannot redirect the deletion.
+async function removeUntrustedDir(dir) {
+  const r = await runUntrusted("find", [dir, "-mindepth", "1", "-delete"], { profile: buildProfile({ runDir: dir }), cwd: path.dirname(dir), env: buildEnv({ runDir: dir }), timeoutMs: 300000, keepOnKill: true });
+  try { fs.rmdirSync(dir); } catch (e) { throw new Error(`could not remove ${dir}: ${(r.err || r.error || e.message).slice(-300)}`); }
+}
+
+module.exports = { buildProfile, buildEnv, assertAvailable, runUntrusted, removeUntrustedDir, killAll, CLAUDE_AUTH_VARS };

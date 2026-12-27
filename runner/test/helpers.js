@@ -47,11 +47,22 @@ echo "$*" >> "${f.gh}/calls"
 case "$1 $2" in
   "issue list") cat "${f.gh}/list.json" ;;
   "issue view") cat "${f.gh}/issue-$3.json" ;;
-  "pr create") echo "https://example.test/pr/1" ;;
+  "pr create") echo "https://example.test/o/r/pull/1" ;;
+  "issue comment") [ -f "${f.gh}/no-comments" ] && { echo "HTTP 403" >&2; exit 1; }; echo "https://example.test/o/r/issues/$3#issuecomment-55" ;;
+  "api --method") [ -f "${f.gh}/no-edits" ] && exit 1; echo '{}' ;;
   "api user") echo '{"login":"me"}' ;;
   "repo view") echo '{"owner":{"login":"theowner"}}' ;;
   "api --paginate") for a in "$@"; do case "$a" in *timeline*) n=\${a#*issues/}; cat "${f.gh}/timeline-\${n%%/*}.json" ;; esac; done ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+  // The real launchctl must never run in a test. This one says a service is loaded when the file "loaded" exists.
+  fs.writeFileSync(path.join(f.bin, "launchctl"), `#!/bin/sh
+echo "$*" >> "${f.gh}/launchctl"
+case "$1" in
+  print) [ -f "${f.gh}/loaded" ] && printf '\tstate = running\n\tpid = 4711\n' || exit 113 ;;
+  bootout) [ -f "${f.gh}/stuck" ] && exit 5; rm -f "${f.gh}/loaded" ;;
+  *) exit 64 ;;
 esac
 `, { mode: 0o755 });
   f.issue = (n, title = "Add thing") => {

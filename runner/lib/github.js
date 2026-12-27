@@ -1,7 +1,7 @@
 // GitHub access through `gh`. Always runs outside the sandbox, never in the clone.
 "use strict";
 const fs = require("fs");
-const { sh } = require("./util");
+const { sh, log } = require("./util");
 
 function gh(args, cwd) {
   const r = sh("gh", args, { cwd });
@@ -61,4 +61,39 @@ function createDraftPr({ branch, base, issue, toolConfigFiles = [] }, opts) {
     "--body", `Fixes #${issue.number}\n\nAutomated draft by frappe-runner. Needs human review.${warning}`, ...repoArgs(opts)], { cwd: opts["repo-dir"] });
 }
 
-module.exports = { loadIssue, listIssues, labeledBy, issueLabeledBy, trustedUsers, createDraftPr };
+// Comments are public and the run is untrusted, so they are fixed sentences: no output, error, title, file name or path.
+const NOT_PUSHED = "Nothing was pushed. Whoever runs frappe-runner can look at the details in its log.";
+const OUTCOMES = {
+  ready: "The run finished with changes. They are on a local branch; nothing was pushed.",
+  needs_review: "The run finished, but it changes files under `.github/`, which a person has to check first. Nothing was pushed.",
+  pr_opened: "The run finished and opened a draft pull request. It needs human review.",
+  no_changes: "The run finished without changes.",
+  agent_failed: "The agent did not finish. " + NOT_PUSHED,
+  verify_failed: "The checks failed after the agent's changes. " + NOT_PUSHED,
+  site_failed: "The changes failed on the test site. " + NOT_PUSHED,
+  import_failed: "The changes could not be taken over from the sandbox. " + NOT_PUSHED,
+  push_failed: "The run finished, but the branch could not be pushed.",
+  pr_failed: "The branch was pushed, but the pull request could not be opened.",
+  interrupted: "The run was interrupted. " + NOT_PUSHED,
+};
+const COMMENT_TIMEOUT_MS = 30000;
+
+function commentBody(record) {
+  if (record.status === "started") return "**frappe-runner** started working on this issue.";
+  const link = record.status === "pr_opened" && /^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m.exec(record.pr);
+  return `**frappe-runner**: ${OUTCOMES[record.status] || "The run stopped with an error. " + NOT_PUSHED}${link ? "\n\n" + link[0] : ""}`;
+}
+
+// Posts the run's status, or updates the comment posted earlier (`id`). Returns the comment's id, or null. Never throws:
+// a comment is not worth a run.
+function commentStatus(record, id, opts) {
+  const body = commentBody(record);
+  const call = (args) => sh("gh", args, { cwd: opts["repo-dir"], timeout: COMMENT_TIMEOUT_MS });
+  if (id && call(["api", "--method", "PATCH", `repos/${opts.repo || "{owner}/{repo}"}/issues/comments/${id}`, "--raw-field", "body=" + body]).ok) return id;
+  const r = call(["issue", "comment", String(record.issue), "--body", body, ...repoArgs(opts)]);
+  if (!r.ok) log(`could not comment on #${record.issue}: ${r.err}`);
+  const m = /#issuecomment-(\d+)/.exec(r.out);
+  return m ? m[1] : null;
+}
+
+module.exports = { commentStatus, loadIssue, listIssues, labeledBy, issueLabeledBy, trustedUsers, createDraftPr };

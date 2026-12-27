@@ -31,14 +31,41 @@ ${comments ? "## Comments\n" + comments : ""}
 `;
 }
 
+// Which agent the flags ask for: "claude", "cmd" (--agent-cmd) or "acp".
+function agentKind(opts) {
+  const { agent = "claude", "acp-cmd": acp, "agent-cmd": cmd } = opts;
+  if (agent !== "claude" && agent !== "acp") throw new Error("--agent must be claude or acp");
+  if (agent === "acp" && (typeof acp !== "string" || !acp.trim())) throw new Error("--agent acp needs --acp-cmd \"<command>\"");
+  if (agent !== "acp" && acp !== undefined) throw new Error("--acp-cmd needs --agent acp");
+  if (cmd === undefined) return agent;
+  if (agent === "acp") throw new Error("--agent-cmd and --agent acp cannot be combined");
+  if (typeof cmd !== "string") throw new Error("--agent-cmd needs a command");
+  return "cmd";
+}
+
+const toolRules = (opts) => (opts.tools ? String(opts.tools).split(",").map((s) => s.trim()) : DEFAULT_TOOLS);
+
+// Options for Claude's ACP adapter, matching what agentCommand() passes to `claude`. Other agents ignore them.
+function acpMeta(opts) {
+  return { claudeCode: { options: { settingSources: ["project"], strictMcpConfig: true, maxTurns: Number(opts["max-turns"] || 40), maxBudgetUsd: Number(opts.budget || 5), ...(opts.model ? { model: opts.model } : {}) } } };
+}
+
+// Claude ends its turn when a permission is refused, so an agent has to know beforehand what will be granted.
+const acpNote = (rules) => `
+## Permissions
+Nobody is watching. Permission requests are answered from this list, and everything else is refused: ${rules.join(", ")}.
+Create and change files with your edit tool, not with shell commands. Shell command lines may contain only listed commands, joined with && ; or |, without redirections, heredocs, substitutions or comments.
+`;
+
 function agentCommand(prompt, opts) {
-  if (opts["agent-cmd"]) return ["sh", ["-c", opts["agent-cmd"]]];
+  const kind = agentKind(opts);
+  if (kind !== "claude") return ["sh", ["-c", opts[kind === "acp" ? "acp-cmd" : "agent-cmd"]]];
   // The user's own settings, hooks, plugins and MCP servers stay out of an unattended run.
   const args = ["-p", prompt, "--permission-mode", "acceptEdits", "--output-format", "json",
     "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence",
     "--max-turns", String(opts["max-turns"] || 40), "--max-budget-usd", String(opts.budget || 5)];
   if (opts.model) args.push("--model", opts.model);
-  args.push("--allowedTools", ...(opts.tools ? String(opts.tools).split(",") : DEFAULT_TOOLS));
+  args.push("--allowedTools", ...toolRules(opts));
   return ["claude", args];
 }
 
@@ -53,4 +80,4 @@ function claudeCost(out) {
   return null;
 }
 
-module.exports = { buildPrompt, agentCommand, claudeCost };
+module.exports = { DEFAULT_TOOLS, buildPrompt, agentKind, agentCommand, toolRules, acpMeta, acpNote, claudeCost };

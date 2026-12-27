@@ -11,13 +11,41 @@ node frappe-runner.js watch --repo-dir ~/code/my_app --repo owner/my_app --label
 ## How it works
 1. Loads the issue with `gh` (or `--issue-file` for offline tests).
 2. Clones the repo into a new directory, `<runs-dir>/<repo>-issue-<n>-<random>/repo` (default runs dir: `../.frappe-runs`) on branch `issue-<n>-<slug>`, with no remote and no shared objects.
-3. Runs the agent in the sandbox (default `claude -p`, acceptEdits, tool allowlist, `--max-turns`, `--budget` USD, `--timeout` s). Use `--agent-cmd` for any other agent.
+3. Runs the agent in the sandbox (default `claude -p`, acceptEdits, tool allowlist, `--max-turns`, `--budget` USD, `--timeout` s). Use `--agent acp` for an ACP agent (see [Agents](#agents)), or `--agent-cmd` for any other command.
 4. Commits leftovers and runs `--verify`, both in the same sandbox.
 5. Brings the run branch, and nothing else, into your repo as a git bundle. This also happens after a failed verify, so you can inspect the work without opening the clone.
 6. With `--pilot-bench`: installs, migrates and tests the app on a new site, then drops the site (see [Throwaway site](#throwaway-site)).
 7. With `--pr`, a passing verify and a passing site test: pushes from your repo and opens a **draft** PR. Never merges. If any commit touches `.github/`, it stops with `needs_review` instead: the branch stays in your repo, the files are listed in the record, and nothing is pushed.
 
-Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `site_failed`, `import_failed`, `push_failed`, `pr_failed`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. To retry an issue, delete its `<id>.json` and its branch. Every attempt gets its own directory; delete old ones when you no longer need them.
+Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `site_failed`, `import_failed`, `push_failed`, `pr_failed`, `interrupted`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. Every attempt gets its own directory.
+
+## Managing runs
+```bash
+node frappe-runner.js list --repo-dir ~/code/my_app
+node frappe-runner.js clean 42 --repo-dir ~/code/my_app
+node frappe-runner.js retry 42 --repo-dir ~/code/my_app --pr    # options are not remembered; pass them again
+```
+
+- `clean` removes the run's directory, record, logs and local branch. It keeps a branch that the run did not create, that has changed since, or that is checked out. It never touches GitHub. It prints the commit of a removed branch, so `git branch <name> <commit>` brings it back.
+- `retry` does the same and then runs the issue again. It stops before removing anything if the branch would be kept, a daily limit is reached, or, with `--pr`, the branch is still on `origin`.
+- Both refuse a run that is still in progress. If you passed `--runs-dir`, pass it here too.
+- After `clean`, `watch` runs the issue again if it still has the label.
+
+## Status comments
+`--comment` posts one comment on the issue when the run starts and updates it with the result and the pull request link. It is off by default. The comment contains only fixed sentences and the link, never output, errors or file names. A failed comment does not stop the run.
+
+## Agents
+```bash
+node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent acp --acp-cmd "claude-agent-acp" --pass-env CLAUDE_CODE_OAUTH_TOKEN
+```
+
+`--agent acp` talks to any [Agent Client Protocol](https://agentclientprotocol.com) agent over stdin and stdout. It runs in the same sandbox with the same environment as `--agent-cmd`, so it gets a key or token only through `--pass-env`.
+
+- The runner offers the agent no file access and no terminal. The agent does everything itself, inside the sandbox.
+- Permission requests are answered from `--tools` (default: the list for Claude), one at a time, never "always". Rules can be `Read`, `Edit`, `Write`, `Glob`, `Grep`, `WebFetch`, `Bash`, `Bash(prefix:*)` or `Bash(exact command)`; other rules allow nothing. Every command in a shell line must match, and redirections, substitutions and heredocs are refused unless `Bash` itself is listed.
+- **The allowlist only covers what the agent asks about.** An agent that does not ask is limited by the sandbox alone.
+- The runner cannot measure what an ACP agent spends, so each run counts its full `--budget`. `--budget`, `--max-turns` and `--model` are passed on in a form that only Claude's adapter understands; for other agents, `--timeout` is the only limit.
+- Zed installs Claude's adapter under `~/Library/Application Support/Zed/external_agents/registry/claude-acp/`. Quote the path inside `--acp-cmd`, because it contains a space.
 
 ## Sandbox
 Issue text is untrusted, so everything the agent or `--verify` runs is untrusted too.
@@ -26,6 +54,7 @@ Issue text is untrusted, so everything the agent or `--verify` runs is untrusted
 - **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data, Homebrew's MariaDB, PostgreSQL and Redis data files and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
 - **Commands** `gh`, `security`, `git-credential-osxkeychain`, `launchctl`, `open` and `osascript` cannot run. Unix sockets, Apple events and most Mach services are blocked.
 - **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others, for example `DATABASE_URL` for `--verify` or an API key for `--agent-cmd`. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
+- **`--env-file`** names a file with `NAME=value` lines for the runner itself, for example `CLAUDE_CODE_OAUTH_TOKEN`. It must have mode 600. Sandboxed code cannot read the file, and gets its values only by the rules above.
 - **Localhost** is blocked, so tests that need MariaDB, Redis or a local web server fail. `--allow-localhost` opens every local service, including those of your other benches.
 - **Listening** on a port is blocked too, so a leftover process cannot pose as a local service. `--allow-localhost` allows it.
 - **The rest of the network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read.
@@ -91,8 +120,21 @@ Changes to `.claude/`, `.mcp.json` and `.vscode/tasks.json` do not block the pus
 ## Who can start a run
 `watch` runs an issue only if the label (default `ai-run`) was last added by a trusted user: `--trusted user1,user2`, or by default the signed-in `gh` user and the repo owner. The issue text and comments can still be written or edited by anyone, also after the label was added.
 
+## Run as a service
+```bash
+node frappe-runner.js service install --repo-dir ~/code/my_app --env-file ~/.config/frappe-runner.env --trusted alice --pr --comment
+node frappe-runner.js service status --repo-dir ~/code/my_app
+node frappe-runner.js service uninstall --repo-dir ~/code/my_app
+```
+
+`install` takes the options of `watch` and writes a LaunchAgent to `~/Library/LaunchAgents`. **It does not start it**: it prints the `launchctl bootstrap` command for that. Otherwise macOS starts it at your next login and keeps it running. `--print` shows the plist and writes nothing. `uninstall` stops the service, interrupting a run in progress, and removes the file.
+
+The plist never holds tokens. `install` refuses options that look like they contain one, but it cannot recognise every secret, so put secrets in the `--env-file`. The default Claude agent needs `CLAUDE_CODE_OAUTH_TOKEN` or an API key there, because `watch` cannot use the Keychain.
+
+The plist records the current `PATH` and the paths of `node` and the runner. Reinstall after moving or upgrading them. The log is `<runs-dir>/service.log`; it is not rotated.
+
 ## Limits
-`--daily-runs` (default 10) and `--daily-budget` (USD, default 25) apply to `run` and `watch` and are stored in `<runs-dir>/daily-usage.json`. A run reserves its full `--budget` and is then charged what Claude reports. When the cost is unknown (`--agent-cmd`, a crash or a timeout) the full `--budget` counts.
+`--daily-runs` (default 10) and `--daily-budget` (USD, default 25) apply to `run` and `watch` and are stored in `<runs-dir>/daily-usage.json`. A run reserves its full `--budget` and is then charged what Claude reports. When the cost is unknown (`--agent-cmd`, `--agent acp`, a crash or a timeout) the full `--budget` counts.
 
 ## Tests
 `node --test runner/test/*.test.js`

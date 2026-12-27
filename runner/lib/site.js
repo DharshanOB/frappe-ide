@@ -15,7 +15,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { sh, log } = require("./util");
-const { buildProfile, buildEnv, runUntrusted } = require("./sandbox");
+const { buildProfile, buildEnv, runUntrusted, removeUntrustedDir } = require("./sandbox");
 const { createClone } = require("./workspace");
 
 const BENCH_NAME = /^harness-[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -175,7 +175,7 @@ function testOnSite(args) {
   return current;
 }
 
-async function run({ target, repoDir, gitConfig, branch, sha, issueNumber, runsDir, id, passEnv }) {
+async function run({ target, repoDir, denyRead, branch, sha, issueNumber, runsDir, id, passEnv }) {
   const { bench, app, dir, pilot } = target;
   const site = `run-${issueNumber}-${crypto.randomBytes(4).toString("hex")}.localhost`;
   const result = { bench, site, ok: false, step: "prepare", dropped: null };
@@ -241,7 +241,7 @@ async function run({ target, repoDir, gitConfig, branch, sha, issueNumber, runsD
     const work = copyBench({ target, site, appDir, redis, repoDir, branch, sha });
     const untrusted = {
       cwd: path.join(work.root, "sites"),
-      profile: buildProfile({ runDir: appDir, pilot: secrets, denyRead: [setupDir, gitConfig], localPorts: [work.dbPort, ...redis.ports], denyExec: ["/usr/bin/sudo", "/usr/bin/crontab"] }),
+      profile: buildProfile({ runDir: appDir, pilot: secrets, denyRead: [setupDir, ...denyRead], localPorts: [work.dbPort, ...redis.ports], denyExec: ["/usr/bin/sudo", "/usr/bin/crontab"] }),
       env: { ...buildEnv({ runDir: appDir, passEnv }), FRAPPE_BENCH_ROOT: work.root, UV_CACHE_DIR: path.join(appDir, "tmp", "uv"), VIRTUAL_ENV: path.join(work.root, "env"), ...mysqlFlags() },
     };
 
@@ -337,15 +337,9 @@ function mysqlFlags() {
   return cflags ? { MYSQLCLIENT_CFLAGS: cflags, MYSQLCLIENT_LDFLAGS: flag("--libs") } : {};
 }
 
-// The app's directory is emptied inside a sandbox that can write nowhere else, so links swapped in by a surviving
-// process cannot redirect the deletion.
 async function cleanUp(top, setupDir, appDir) {
   const tryTo = async (what, fn) => { try { await fn(); } catch (e) { log(`could not remove ${what}: ${e.message}`); } };
-  await tryTo(appDir, async () => {
-    const env = buildEnv({ runDir: appDir });
-    await runUntrusted("find", [appDir, "-mindepth", "1", "-delete"], { profile: buildProfile({ runDir: appDir }), cwd: top, env, timeoutMs: 300000, keepOnKill: true });
-    fs.rmdirSync(appDir);
-  });
+  await tryTo(appDir, () => removeUntrustedDir(appDir));
   await tryTo(setupDir, () => fs.rmSync(setupDir, { recursive: true, force: true })); // no app code could write here
   if (!fs.existsSync(appDir)) await tryTo(top, () => fs.rmdirSync(top));
 }

@@ -6,18 +6,27 @@
 // credentials removed (lib/sandbox.js). Only the run branch comes back, as a git bundle (lib/workspace.js).
 // The runner pushes and opens a DRAFT PR only with --pr, and only if verify passes. A human reviews and merges.
 "use strict";
+const fs = require("fs");
+const path = require("path");
 const { parseArgs } = require("./lib/util");
 const { killAll } = require("./lib/sandbox");
 const { stopSites, STALE_ACCOUNTS } = require("./lib/site");
-const { runIssue } = require("./lib/run");
+const { readEnvFile } = require("./lib/envfile");
+const { listRuns, planClean, clean } = require("./lib/records");
+const { runIssue, interruptRun } = require("./lib/run");
+const { service } = require("./lib/service");
 const { watch } = require("./lib/watch");
 
 const USAGE = `usage:
-  frappe-runner run <issue#> --repo-dir <path> [--repo o/n] [--base main] [--pr] [--verify cmd] [--agent-cmd cmd]
-  frappe-runner watch --repo-dir <path> [--label ai-run] [--trusted user1,user2] [--interval 300] [--once]
+  frappe-runner run <issue#> --repo-dir <path> [--repo o/n] [--base main] [--pr] [--comment] [--verify cmd]
+  frappe-runner retry <issue#> ...                 (same options as run; replaces the earlier run)
+  frappe-runner watch --repo-dir <path> [--label ai-run] [--trusted user1,user2] [--interval 300] [--once]   (and the options of run)
+  frappe-runner list | clean <issue#>              --repo-dir <path>
+  frappe-runner service install [--print] | uninstall | status   --repo-dir <path>   (install takes the options of watch)
+agent:   [--agent claude|acp] [--acp-cmd cmd] [--agent-cmd cmd] [--model m] [--max-turns 40] [--tools Read,Bash(git status:*)]
 site:    [--pilot-bench harness-<x> --pilot-app <app>]   (install, migrate and test on a throwaway site)
 limits:  [--budget 5] [--timeout 1800] [--daily-runs 10] [--daily-budget 25]
-sandbox: [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;
+sandbox: [--env-file path] [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;
 
 // Sandboxed commands have their own session, so Ctrl-C does not reach them by itself. The first signal still waits for
 // a throwaway site to be dropped; a second one does not.
@@ -29,8 +38,15 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) 
     const site = stopSites();
     killAll();
     if (site) { console.error("[runner] dropping the throwaway site; press Ctrl-C again to skip"); await site; }
+    interruptRun();
     process.exit(code);
   });
+}
+
+const inRepo = (opts) => ({ ...opts, "repo-dir": fs.realpathSync(path.resolve(opts["repo-dir"] || ".")) });
+function issueNumber(s) {
+  if (!/^\d{1,10}$/.test(s || "")) throw new Error("needs an issue number, for example: frappe-runner run 42 --repo-dir <path>");
+  return Number(s);
 }
 
 (async () => {
@@ -38,11 +54,14 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) 
   const cmd = opts._[0];
   try {
     if (opts.repo !== undefined && !/^[\w.-]+\/[\w.-]+$/.test(opts.repo)) throw new Error("--repo must be owner/name");
-    if (cmd === "run") {
-      const n = opts._[1] || (opts["issue-file"] ? 0 : null);
-      if (n === null) throw new Error("usage: frappe-runner run <issue#> --repo-dir <path>");
-      console.log(JSON.stringify(await runIssue(n, opts), null, 2));
+    if (["run", "retry", "watch"].includes(cmd) && opts["env-file"] !== undefined) Object.assign(process.env, readEnvFile(opts["env-file"]));
+    if (cmd === "run" || cmd === "retry") {
+      const n = opts["issue-file"] && opts._[1] === undefined ? 0 : issueNumber(opts._[1]);
+      console.log(JSON.stringify(await runIssue(n, opts, { retry: cmd === "retry" }), null, 2));
     } else if (cmd === "watch") await watch(opts);
+    else if (cmd === "list") console.log(listRuns(inRepo(opts)));
+    else if (cmd === "clean") console.log((await clean(planClean(issueNumber(opts._[1]), inRepo(opts)))).join("\n"));
+    else if (cmd === "service") console.log(service(opts._[1], opts));
     else console.log(USAGE);
   } catch (e) { console.error("error: " + e.message); process.exit(1); }
 })();

@@ -90,6 +90,11 @@ async function importBranch({ inClone, repoDir, runDir, branch, baseSha, sha, is
   return Number(git(repoDir, ["rev-list", "--count", `${baseSha}..${sha}`]));
 }
 
+// Deletes the branch only if it is still at `sha`.
+function deleteBranch(repoDir, branch, sha) {
+  git(repoDir, [...NO_HOOKS, "update-ref", "-d", `refs/heads/${branch}`, sha]);
+}
+
 // Every path touched by any commit of the run, so a file added and removed again still shows.
 function changedFiles(repoDir, baseSha, sha) {
   const r = sh("git", ["-c", "log.showSignature=false", "log", "--format=", "--name-only", "-z", "--no-renames", "-m", `${baseSha}..${sha}`], { cwd: repoDir });
@@ -97,4 +102,4 @@ function changedFiles(repoDir, baseSha, sha) {
   return [...new Set(r.out.split("\0").map((p) => p.replace(/^\n+/, "")).filter(Boolean))].sort();
 }
 
-module.exports = { copyBundle, changedFiles, createClone, commitLeftovers, branchSha, importBranch };
+module.exports = { copyBundle, changedFiles, createClone, commitLeftovers, branchSha, importBranch, deleteBranch };

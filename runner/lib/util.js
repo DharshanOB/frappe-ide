@@ -2,7 +2,7 @@
 const { spawnSync } = require("child_process");
 
 // Flags that never take a value, so `run --no-sandbox 42` does not swallow the issue number.
-const BOOLEAN = new Set(["pr", "once", "no-sandbox", "allow-keychain", "allow-localhost"]);
+const BOOLEAN = new Set(["pr", "once", "no-sandbox", "allow-keychain", "allow-localhost", "comment", "print"]);
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -33,7 +33,9 @@ function positiveNumber(opts, key, fallback) {
   return n;
 }
 
+const passEnvOf = (opts) => (opts["pass-env"] ? String(opts["pass-env"]).split(",").map((s) => s.trim()).filter(Boolean) : []);
+
 const log = (...a) => console.error("[runner]", ...a);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
 
-module.exports = { parseArgs, sh, positiveNumber, log, slug };
+module.exports = { parseArgs, sh, positiveNumber, passEnvOf, log, slug };
