@@ -2,7 +2,7 @@
 
 `[x]` done and verified, `[~]` done but not fully verified (it says what is missing), `[ ]` open.
 
-"Tests" means the automated tests, which use a fake `gh`, Pilot and `launchctl`. The extension's new tools and language server and the panel's new controls have not been used in the running editor yet; that is the largest gap.
+"Tests" means the automated tests, which use a fake `gh`, Pilot and `launchctl`. The extension's new tools and language server and most of the panel's controls have not been used in the running editor yet; that is the largest gap.
 
 ## Start
 - [x] Project scaffold, feature list, extension feasibility notes
@@ -32,10 +32,10 @@
 ## D. Issues panel (in the fork)
 - [~] D1 "Run with agent". Not verified: a real run started from the panel
 - [~] D2 Run status and pull request link per issue. Not verified: with the record of a real run. Known gaps: a killed run stays at "Run started", and runs with `--runs-dir` do not show
-- [~] D3 Issue view and "Send to Claude". Not verified: in the running app
-- [~] D4 Filters (label, assigned to me, state), repository from `.frappe-ide.json`, dock side. Not verified: in the running app
+- [~] D3 Issue view and "Send to Claude". The issue view with comments works in the running app. Not verified: "Send to Claude"
+- [~] D4 Filters (label, assigned to me, state), repository from `.frappe-ide.json`, dock side. In the running app only the Closed filter was tried. Not verified: the rest
 - [ ] D4 Repository picker in the panel; today you edit `repo` in `.frappe-ide.json`
-- [~] D5 Click, refresh, error and empty states have tests. Not verified: by hand in the running app
+- [~] D5 Click, refresh, error and empty states have tests; opening an issue and the empty state also checked by hand. Not verified: refresh and error states by hand
 
 ## E. Frappe developer experience
 - [~] E1 Go to definition from a DocType name in Python and JavaScript to its `.json`, `.py` and `.js`. Not verified: in Zed
