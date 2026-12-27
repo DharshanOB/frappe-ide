@@ -143,3 +143,91 @@ test("a conflict is left for the user, and an unfinished merge blocks the next r
   git(fork, "merge", "--abort");
   assert.strictEqual(git(fork, "status", "--porcelain"), "");
 });
+
+// Git overwrites ignored files without asking; `path` is what upstream adds.
+for (const [name, ignored, added] of [
+  ["file", "local.env", "local.env"],
+  ["file where upstream adds a folder", "cache", "cache/a.txt"],
+  ["folder where upstream adds a file", "cache/mine.txt", "cache"],
+]) {
+  for (const branch of ["dev", "main"]) {
+    test(`refuses to overwrite an ignored ${name} in the ${branch} checkout`, (t) => {
+      const { dir, upstream, fork } = setup(t);
+      const tree = branch === "dev" ? fork : path.join(dir, "main-tree");
+      if (branch === "main") git(fork, "worktree", "add", "-q", tree, "main");
+      fs.appendFileSync(path.join(fork, ".git/info/exclude"), "local.env\ncache\n");
+      const file = path.join(tree, ignored);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "mine\n");
+      fs.mkdirSync(path.dirname(path.join(upstream, added)), { recursive: true });
+      commit(upstream, added, "theirs\n");
+      const before = git(fork, "for-each-ref", "refs/heads");
+      const r = sync(fork);
+      assert.strictEqual(r.status, 1);
+      assert.match(r.stderr, new RegExp(ignored.split("/")[0]));
+      assert.strictEqual(fs.readFileSync(file, "utf8"), "mine\n");
+      assert.strictEqual(git(fork, "for-each-ref", "refs/heads"), before);
+    });
+  }
+}
+
+test("ignored files that upstream does not touch are no obstacle", (t) => {
+  const { upstream, fork } = setup(t);
+  fs.appendFileSync(path.join(fork, ".git/info/exclude"), "local.env\n");
+  fs.writeFileSync(path.join(fork, "local.env"), "mine\n");
+  // A tracked file that becomes a folder is not in the way either.
+  git(upstream, "rm", "-q", "shared.txt");
+  fs.mkdirSync(path.join(upstream, "shared.txt"));
+  commit(upstream, "shared.txt/a.txt", "a\n");
+  const r = sync(fork);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(fork, "shared.txt/a.txt")));
+});
+
+test("creates main from origin in a clone made with --branch dev", (t) => {
+  const { dir, upstream, origin, fork } = setup(t);
+  git(fork, "push", "-q", "origin", "dev");
+  const clone = path.join(dir, "clone");
+  git(dir, "clone", "-q", "--branch", "dev", origin, clone);
+  git(clone, "remote", "add", "upstream", upstream);
+  const tip = commit(upstream, "new.txt", "new\n");
+  const r = sync(clone);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(rev(clone, "main"), tip);
+  assert.strictEqual(rev(clone, "dev^2"), tip);
+});
+
+test("refuses when git status fails", (t) => {
+  const { upstream, fork } = setup(t);
+  commit(upstream, "new.txt", "new\n");
+  const before = refs(fork);
+  fs.writeFileSync(path.join(fork, ".git/index"), "broken");
+  const r = sync(fork);
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /cannot read the state/);
+  assert.strictEqual(refs(fork), before);
+});
+
+for (const operation of ["rebase", "bisect"]) {
+  test(`refuses while main is in a ${operation} in another worktree`, (t) => {
+    const { dir, upstream, origin, fork } = setup(t);
+    const tree = path.join(dir, "main-tree");
+    commit(upstream, "two.txt", "2\n");
+    commit(upstream, "three.txt", "3\n");
+    git(fork, "fetch", "-q", "upstream");
+    git(fork, "worktree", "add", "-q", tree, "main");
+    git(tree, "merge", "-q", "--ff-only", "upstream/main");
+    if (operation === "bisect") {
+      git(tree, "bisect", "start", "HEAD", "HEAD~2");
+    } else {
+      const r = spawnSync("git", ["rebase", "-i", "--root"], { cwd: tree, env: { ...ENV, GIT_SEQUENCE_EDITOR: "echo break >" }, encoding: "utf8" });
+      assert.strictEqual(r.status, 0, r.stderr);
+    }
+    commit(upstream, "new.txt", "new\n");
+    const before = git(fork, "for-each-ref", "refs/heads");
+    const r = sync(fork);
+    assert.strictEqual(r.status, 1, r.stdout);
+    assert.match(r.stderr, /main/);
+    assert.strictEqual(git(fork, "for-each-ref", "refs/heads"), before);
+  });
+}
