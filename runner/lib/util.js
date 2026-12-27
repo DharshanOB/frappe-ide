@@ -2,7 +2,7 @@
 const { spawnSync } = require("child_process");
 
 // Flags that never take a value, so `run --no-sandbox 42` does not swallow the issue number.
-const BOOLEAN = new Set(["pr", "once", "no-sandbox", "allow-keychain"]);
+const BOOLEAN = new Set(["pr", "once", "no-sandbox", "allow-keychain", "allow-localhost"]);
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -18,9 +18,11 @@ function parseArgs(argv) {
   return out;
 }
 
+const SH_TIMEOUT_MS = 600000; // nothing outside the sandbox may block the runner forever
+
 // Runs a trusted command OUTSIDE the sandbox. Never use it with the clone as cwd once the agent has run.
 function sh(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 50 * 1024 * 1024, ...opts });
+  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 50 * 1024 * 1024, timeout: SH_TIMEOUT_MS, killSignal: "SIGKILL", ...opts });
   return { ok: r.status === 0, code: r.status, out: (r.stdout || "").trim(), err: (r.stderr || (r.error && r.error.message) || "").trim() };
 }
 

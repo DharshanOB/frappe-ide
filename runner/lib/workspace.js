@@ -1,5 +1,6 @@
 // The isolated clone, and the one path by which commits get from it back into the source repo.
 "use strict";
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { sh } = require("./util");
@@ -13,7 +14,8 @@ function git(cwd, args) {
   return r.out;
 }
 
-// Before the agent runs, so the clone still holds only the source repo's own content.
+// Git runs here outside the sandbox. That is safe only because the run dir is new and no sandboxed process has ever
+// been allowed to write in it: a leftover process from an earlier run can write only in that run's own directory.
 function createClone({ repoDir, clone, branch, baseSha }) {
   // --no-local makes git copy reachable objects only and ignore alternates; --no-hardlinks states the intent as well.
   git(repoDir, [...NO_HOOKS, "clone", "--quiet", "--no-local", "--no-hardlinks", "--no-checkout", "--template=", repoDir, clone]);
@@ -39,14 +41,41 @@ async function branchSha(inClone, branch) {
   return r.ok && SHA.test(r.out) ? r.out : null;
 }
 
-// The sandboxed side writes a bundle (plain data) and the source repo fetches one ref from that file, so git
+const MAX_BUNDLE = 1024 * 1024 * 1024;
+const BUNDLE_HEADER = /^# v[23] git bundle\n/;
+
+// Copies the bundle to a path only the runner can write. The source may be swapped at any moment, so everything is
+// checked and read through one descriptor: no symlink, no FIFO, and nothing git would take for something else.
+function copyBundle(from, to, maxBytes = MAX_BUNDLE) {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const src = fs.openSync(from, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(src).isFile()) throw new Error("bundle is not a regular file");
+    const buf = Buffer.alloc(1024 * 1024);
+    let n = fs.readSync(src, buf, 0, buf.length, 0);
+    if (!BUNDLE_HEADER.test(buf.toString("latin1", 0, Math.min(n, 32)))) throw new Error("not a git bundle");
+    const dst = fs.openSync(to, "wx", 0o600);
+    let total = 0;
+    try {
+      while (n > 0) {
+        total += n;
+        if (total > maxBytes) throw new Error(`bundle is too large (limit ${maxBytes} bytes)`);
+        fs.writeFileSync(dst, buf.subarray(0, n));
+        n = fs.readSync(src, buf, 0, buf.length, total);
+      }
+    } catch (e) { fs.rmSync(to, { force: true }); throw e; } finally { fs.closeSync(dst); }
+  } finally { fs.closeSync(src); }
+}
+
+// The sandboxed side writes a bundle (plain data) and the source repo fetches one ref from a copy of it, so git
 // outside the sandbox never opens the clone or its config. `sha` is what was verified; anything else is refused.
-async function importBranch({ inClone, repoDir, runDir, branch, baseSha, sha, id }) {
-  const bundle = path.join(runDir, "out.bundle");
-  const made = await inClone("git", ["bundle", "create", bundle, `^${baseSha}`, `refs/heads/${branch}`]);
+async function importBranch({ inClone, repoDir, runDir, branch, baseSha, sha, issueNumber }) {
+  const out = path.join(runDir, "out.bundle");
+  const bundle = runDir + ".bundle"; // next to the run dir, where the sandbox cannot write
+  const made = await inClone("git", ["bundle", "create", out, `^${baseSha}`, `refs/heads/${branch}`]);
   if (!made.ok) throw new Error("git bundle failed: " + made.err);
-  if (!fs.lstatSync(bundle).isFile()) throw new Error("bundle is not a regular file");
-  const tmpRef = `refs/frappe-runner/${id}`;
+  const tmpRef = `refs/frappe-runner/issue-${issueNumber}-${crypto.randomBytes(6).toString("hex")}`;
+  copyBundle(out, bundle);
   try {
     git(repoDir, [...NO_HOOKS, "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", bundle, `+refs/heads/${branch}:${tmpRef}`]);
     if (git(repoDir, ["rev-parse", "--verify", tmpRef]) !== sha) throw new Error("the branch changed after it was verified");
@@ -54,8 +83,16 @@ async function importBranch({ inClone, repoDir, runDir, branch, baseSha, sha, id
     git(repoDir, [...NO_HOOKS, "update-ref", `refs/heads/${branch}`, sha, "0".repeat(sha.length)]);
   } finally {
     sh("git", [...NO_HOOKS, "update-ref", "-d", tmpRef], { cwd: repoDir });
+    fs.rmSync(bundle, { force: true });
   }
   return Number(git(repoDir, ["rev-list", "--count", `${baseSha}..${sha}`]));
 }
 
-module.exports = { createClone, commitLeftovers, branchSha, importBranch };
+// Every path touched by any commit of the run, so a file added and removed again still shows.
+function changedFiles(repoDir, baseSha, sha) {
+  const r = sh("git", ["-c", "log.showSignature=false", "log", "--format=", "--name-only", "-z", "--no-renames", "-m", `${baseSha}..${sha}`], { cwd: repoDir });
+  if (!r.ok) throw new Error("git log failed: " + r.err);
+  return [...new Set(r.out.split("\0").map((p) => p.replace(/^\n+/, "")).filter(Boolean))].sort();
+}
+
+module.exports = { copyBundle, changedFiles, createClone, commitLeftovers, branchSha, importBranch };

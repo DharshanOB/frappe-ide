@@ -10,13 +10,13 @@ node frappe-runner.js watch --repo-dir ~/code/my_app --repo owner/my_app --label
 
 ## How it works
 1. Loads the issue with `gh` (or `--issue-file` for offline tests).
-2. Clones the repo into `<runs-dir>/<repo>-issue-<n>/repo` (default runs dir: `../.frappe-runs`) on branch `issue-<n>-<slug>`, with no remote and no shared objects.
+2. Clones the repo into a new directory, `<runs-dir>/<repo>-issue-<n>-<random>/repo` (default runs dir: `../.frappe-runs`) on branch `issue-<n>-<slug>`, with no remote and no shared objects.
 3. Runs the agent in the sandbox (default `claude -p`, acceptEdits, tool allowlist, `--max-turns`, `--budget` USD, `--timeout` s). Use `--agent-cmd` for any other agent.
 4. Commits leftovers and runs `--verify`, both in the same sandbox.
 5. Brings the run branch, and nothing else, into your repo as a git bundle. This also happens after a failed verify, so you can inspect the work without opening the clone.
-6. With `--pr` and a passing verify: pushes from your repo and opens a **draft** PR. Never merges.
+6. With `--pr` and a passing verify: pushes from your repo and opens a **draft** PR. Never merges. If any commit touches `.github/`, it stops with `needs_review` instead: the branch stays in your repo, the files are listed in the record, and nothing is pushed.
 
-Statuses: `ready`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `import_failed`, `push_failed`, `pr_failed`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. To retry an issue, delete its run directory, its `<id>.json` (for `watch`) and its branch.
+Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `import_failed`, `push_failed`, `pr_failed`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. To retry an issue, delete its `<id>.json` and its branch. Every attempt gets its own directory; delete old ones when you no longer need them.
 
 ## Sandbox
 Issue text is untrusted, so everything the agent or `--verify` runs is untrusted too.
@@ -24,17 +24,24 @@ Issue text is untrusted, so everything the agent or `--verify` runs is untrusted
 - **Writes** work only in the run directory. `TMPDIR` points inside it. `/tmp` and the shared macOS temp dir are not writable; plain `mktemp` ignores `TMPDIR` on macOS, so use `mktemp "$TMPDIR/x.XXXX"`.
 - **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
 - **Commands** `gh`, `security`, `git-credential-osxkeychain`, `launchctl`, `open` and `osascript` cannot run. Unix sockets, Apple events and most Mach services are blocked.
-- **Environment**: `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `GIT_*`, `AWS_*` and anything named like a token, key or password are removed. `--pass-env NAME,NAME` lets a variable through, for example an API key for `--agent-cmd`. Only the default Claude agent gets Claude's own token; `--verify` does not.
-- **Network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read, and can reach services on localhost.
+- **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others, for example `DATABASE_URL` for `--verify` or an API key for `--agent-cmd`. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
+- **Localhost** is blocked, so tests that need MariaDB, Redis or a local web server fail. `--allow-localhost` opens every local service, including those of your other benches.
+- **The rest of the network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read.
+- Processes that detach are killed on a best-effort basis when a command ends. One that escapes this stays sandboxed and can write only in its own run directory.
 
 A bench outside the run directory is read-only to `--verify`, so `bench run-tests` against `~/frappe-bench` fails when it writes logs or site files.
 
 ### Claude login
-Claude keeps its login in the Keychain, which the sandbox blocks. Set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. The agent's own commands can read that one token.
+Claude keeps its login in the Keychain, which the sandbox blocks. Set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. **Sandboxed agent commands can read that token**, send it elsewhere, and use it to call Claude directly, which bypasses `--budget` and `--daily-budget`. Use a token you can revoke, and an account or key with its own spending limit.
 
 `--allow-keychain` uses your normal login instead. It lets sandboxed code run `security`, which can read **every Keychain item that tool has access to**, including tokens saved by other command-line tools. Use it only for issues you wrote yourself.
 
-`--no-sandbox` turns all of this off. `watch` refuses both flags.
+`--no-sandbox` turns all of this off. `watch` refuses `--no-sandbox`, `--allow-keychain` and `--allow-localhost`.
+
+### After the push
+**Your existing CI still runs agent-written code.** Blocking `.github/` changes stops new workflows, not the ones you already have: they run the branch's tests, scripts and dependencies with whatever secrets they normally get. Check that workflows triggered by pushes and pull requests do not expose secrets you care about. Config of other CI systems (`.gitlab-ci.yml`, `.circleci/`) is not checked.
+
+Changes to `.claude/`, `.mcp.json` and `.vscode/tasks.json` do not block the push. They are listed in the record (`toolConfigFiles`) and the PR body, because they can run commands when someone opens the branch locally.
 
 ## Who can start a run
 `watch` runs an issue only if the label (default `ai-run`) was last added by a trusted user: `--trusted user1,user2`, or by default the signed-in `gh` user and the repo owner. The issue text and comments can still be written or edited by anyone, also after the label was added.

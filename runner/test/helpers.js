@@ -33,7 +33,7 @@ function initRepo(dir) {
 function fixture(t) {
   const root = tempDir(t);
   const f = { root, home: path.join(root, "home"), src: path.join(root, "src"), remote: path.join(root, "remote.git"), bin: path.join(root, "bin"), runs: path.join(root, "runs"), gh: path.join(root, "gh") };
-  for (const [p, body] of [[".ssh/id_test", "SSHKEY"], [".config/gh/hosts.yml", "GHTOKEN"], [".netrc", "NETRC"], [".git-credentials", "GITCRED"], [".aws/credentials", "AWSCRED"]]) {
+  for (const [p, body] of [[".ssh/id_test", "SSHKEY"], [".config/gh/hosts.yml", "GHTOKEN"], [".netrc", "NETRC"], [".git-credentials", "GITCRED"], [".aws/credentials", "AWSCRED"], [".pgpass", "PG"], [".my.cnf", "MY"], [".vault-token", "VAULT"], [".terraform.d/credentials.tfrc.json", "TF"]]) {
     fs.mkdirSync(path.dirname(path.join(f.home, p)), { recursive: true });
     fs.writeFileSync(path.join(f.home, p), body);
   }

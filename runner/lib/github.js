@@ -52,9 +52,13 @@ function trustedUsers(opts) {
   return set;
 }
 
-function createDraftPr({ branch, base, issue }, opts) {
+// File names come from the agent: keep them inside code spans so they cannot add mentions, links or markup.
+const codeList = (files) => files.slice(0, 50).map((f) => "- `" + f.replace(/[`\p{C}]/gu, "?") + "`").join("\n") + (files.length > 50 ? `\n- and ${files.length - 50} more` : "");
+
+function createDraftPr({ branch, base, issue, toolConfigFiles = [] }, opts) {
+  const warning = toolConfigFiles.length ? `\n\n**Check before opening this branch in an editor or agent.** It changes tool configuration that can run commands:\n${codeList(toolConfigFiles)}` : "";
   return sh("gh", ["pr", "create", "--draft", "--head", branch, "--base", base, "--title", issue.title,
-    "--body", `Fixes #${issue.number}\n\nAutomated draft by frappe-runner. Needs human review.`, ...repoArgs(opts)], { cwd: opts["repo-dir"] });
+    "--body", `Fixes #${issue.number}\n\nAutomated draft by frappe-runner. Needs human review.${warning}`, ...repoArgs(opts)], { cwd: opts["repo-dir"] });
 }
 
 module.exports = { loadIssue, listIssues, labeledBy, issueLabeledBy, trustedUsers, createDraftPr };

@@ -3,12 +3,15 @@ const fs = require("fs");
 const path = require("path");
 const { sh, positiveNumber, log, slug } = require("./util");
 const { buildProfile, buildEnv, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS } = require("./sandbox");
-const { createClone, commitLeftovers, branchSha, importBranch } = require("./workspace");
+const { createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
 const { buildPrompt, agentCommand, claudeCost } = require("./agent");
 const { loadIssue, createDraftPr } = require("./github");
 const { reserve, settle } = require("./limits");
 
 const runsDirOf = (opts) => path.resolve(opts["runs-dir"] || path.join(path.resolve(opts["repo-dir"] || "."), "..", ".frappe-runs"));
+
+const REVIEW_FIRST = /^\.github(\/|$)/i; // runs in GitHub Actions as soon as it is pushed
+const TOOL_CONFIG = /(^|\/)(\.claude(\/|$)|\.mcp\.json$|\.vscode\/tasks\.json$)/i; // runs commands when opened locally
 
 function checkIsolation(opts) {
   if (opts["no-sandbox"]) {
@@ -16,6 +19,7 @@ function checkIsolation(opts) {
     return;
   }
   assertAvailable();
+  if (opts["allow-localhost"]) log("WARNING: --allow-localhost: sandboxed code can reach every service on this Mac, including the databases and Redis of your benches.");
   if (opts["allow-keychain"]) {
     log("WARNING: --allow-keychain: sandboxed code can run `security` and read every Keychain item that tool can read, not only Claude's login.");
   } else if (!opts["agent-cmd"] && !CLAUDE_AUTH_VARS.some((k) => process.env[k])) {
@@ -44,15 +48,17 @@ async function runIssue(n, rawOpts) {
 
   fs.mkdirSync(runsDirOf(opts), { recursive: true });
   const runsDir = fs.realpathSync(runsDirOf(opts));
-  const runDir = path.join(runsDir, id);
-  if (fs.existsSync(runDir)) throw new Error(`run already exists: ${runDir} (delete it to retry)`);
+  const recordFile = path.join(runsDir, id + ".json");
+  if (fs.existsSync(recordFile)) throw new Error(`run already exists: ${recordFile} (delete it to retry)`);
   const reservation = reserve(runsDir, limits);
 
+  // A new directory per attempt, never reused: a process that survived an earlier attempt still has write access to its own.
+  const runDir = fs.mkdtempSync(path.join(runsDir, id + "-"));
   const clone = path.join(runDir, "repo");
   const logFile = path.join(runsDir, id + ".log");
   const record = { issue: issue.number, title: issue.title, branch, worktree: clone, startedAt: new Date().toISOString(), status: "started", sandbox: !opts["no-sandbox"], log: logFile };
   // Everything directly in the runs dir (record, log, prompt, usage) is out of the sandbox's reach; only runDir is writable.
-  const save = () => fs.writeFileSync(path.join(runsDir, id + ".json"), JSON.stringify(record, null, 2));
+  const save = () => fs.writeFileSync(recordFile, JSON.stringify(record, null, 2));
   let cost = 0; // nothing spent until the agent starts
   save();
   try {
@@ -64,7 +70,7 @@ async function runIssue(n, rawOpts) {
 
     const useKeychain = Boolean(opts["no-sandbox"] || opts["allow-keychain"]);
     const profile = opts["no-sandbox"] ? null : buildProfile({
-      runDir, allowKeychain: useKeychain,
+      runDir, allowKeychain: useKeychain, allowLocalhost: Boolean(opts["allow-localhost"]),
       denyRead: [path.join(common.out, "config")], // remote URLs can hold tokens
     });
     const identity = { name: sh("git", ["config", "user.name"], { cwd: repoDir }).out, email: sh("git", ["config", "user.email"], { cwd: repoDir }).out };
@@ -93,19 +99,28 @@ async function runIssue(n, rawOpts) {
 
     record.commits = 0;
     let importError = null;
+    let files = [];
     if (sha !== baseSha.out) {
       try {
         if (!sha) throw new Error("the run branch is gone from the clone");
-        record.commits = await importBranch({ inClone, repoDir, runDir, branch, baseSha: baseSha.out, sha, id });
+        record.commits = await importBranch({ inClone, repoDir, runDir, branch, baseSha: baseSha.out, sha, issueNumber: issue.number });
+        files = changedFiles(repoDir, baseSha.out, sha);
       } catch (e) { importError = e.message; }
     }
+    const reviewFiles = files.filter((f) => REVIEW_FIRST.test(f));
+    const toolConfigFiles = files.filter((f) => TOOL_CONFIG.test(f));
+    if (reviewFiles.length) record.reviewFiles = reviewFiles;
+    if (toolConfigFiles.length) record.toolConfigFiles = toolConfigFiles;
     if (!agent.ok) record.status = "agent_failed";
     else if (importError) record.status = "import_failed";
     else if (record.commits === 0) record.status = "no_changes";
     else if (opts.verify && !record.verify.ok) record.status = "verify_failed";
-    else record.status = "ready";
+    else if (reviewFiles.length) {
+      record.status = "needs_review";
+      log(`not pushing ${branch}: it changes ${reviewFiles.join(", ")}`);
+    } else record.status = "ready";
     if (importError) record.error = importError;
-    if (record.status === "ready" && opts.pr) publish(record, { branch, base, issue }, opts);
+    if (record.status === "ready" && opts.pr) publish(record, { branch, base, issue, toolConfigFiles }, opts);
   } catch (e) {
     record.status = "error";
     record.error = e.message;

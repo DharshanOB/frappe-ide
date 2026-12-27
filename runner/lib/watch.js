@@ -15,7 +15,7 @@ function finished(opts) {
 }
 
 async function watch(rawOpts) {
-  for (const flag of ["no-sandbox", "allow-keychain"]) {
+  for (const flag of ["no-sandbox", "allow-keychain", "allow-localhost"]) {
     if (rawOpts[flag]) throw new Error(`watch refuses --${flag}: it runs unattended on text written by other people`);
   }
   const opts = { ...rawOpts, "repo-dir": fs.realpathSync(path.resolve(rawOpts["repo-dir"] || ".")) };

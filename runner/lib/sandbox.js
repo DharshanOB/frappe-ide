@@ -3,7 +3,8 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawn } = require("child_process");
+const crypto = require("crypto");
+const { spawn, execFile, execFileSync } = require("child_process");
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const CLAUDE_AUTH_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
@@ -12,6 +13,7 @@ const CLAUDE_AUTH_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHR
 const DENIED_HOME_PATHS = [
   ".ssh", ".config/gh", ".netrc", ".git-credentials", ".aws",
   ".gitconfig", ".config/git/config", ".config/git/credentials", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".npmrc", ".pypirc",
+  ".pgpass", ".my.cnf", ".vault-token", ".terraform.d",
   ".cargo/credentials", ".cargo/credentials.toml", ".zsh_history", ".bash_history",
   "Library/Cookies", "Library/Safari", "Library/Mail", "Library/Messages",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
@@ -45,7 +47,7 @@ function findCommands(names, env) {
   return withReal(dirs.flatMap((d) => names.map((n) => path.join(d, n))));
 }
 
-function buildProfile({ runDir, denyRead = [], allowKeychain = false, env = process.env }) {
+function buildProfile({ runDir, denyRead = [], allowKeychain = false, allowLocalhost = false, env = process.env }) {
   const root = fs.realpathSync(runDir);
   const hs = homes(env);
   const reads = hs.flatMap((h) => DENIED_HOME_PATHS.map((p) => path.join(h, p))).concat(denyRead);
@@ -65,6 +67,7 @@ function buildProfile({ runDir, denyRead = [], allowKeychain = false, env = proc
 ; writes: only this run's directory (its TMPDIR and agent state are inside it)
 (deny file-write*)
 (allow file-write* (subpath ${q(root)}))
+(deny file-write-unlink file-write-create (literal ${q(root)}))
 (allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))
 
 ; credentials
@@ -81,7 +84,7 @@ function buildProfile({ runDir, denyRead = [], allowKeychain = false, env = proc
 (deny process-exec* (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (literal "/private/var/run/mDNSResponder") (remote unix-socket (subpath ${q(root)})))
-(deny file-read* (regex #"^/dev/ttys"))
+${allowLocalhost ? "" : '(deny network-outbound (remote ip "localhost:*"))\n'}(deny file-read* (regex #"^/dev/ttys"))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny signal)
 (allow signal (target same-sandbox))
@@ -90,19 +93,17 @@ function buildProfile({ runDir, denyRead = [], allowKeychain = false, env = proc
 `;
 }
 
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_KEY|ACCESS_KEY/i;
+// Everything not listed is dropped; --pass-env adds names. Git settings and TMPDIR are set below.
+const ENV_ALLOWED = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TERM|TZ|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|NODE_USE_SYSTEM_CA|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE)$/;
+const AGENT_ENV_ALLOWED = /^(ANTHROPIC_BASE_URL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_\w+|CLAUDE_CODE_MAX_\w+)$/;
 const NEVER_PASS = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"];
-const KEEP_CLAUDE = /^(CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_\w+|CLAUDE_CODE_MAX_\w+)$/;
 
 function buildEnv({ runDir, base = process.env, identity = {}, claudeAuth = false, claudeConfigDir = null, passEnv = [] }) {
   const never = passEnv.find((k) => NEVER_PASS.includes(k));
   if (never) throw new Error(`--pass-env: ${never} is never passed to sandboxed commands`);
   const env = {};
   for (const [k, v] of Object.entries(base)) {
-    if (passEnv.includes(k) || (claudeAuth && CLAUDE_AUTH_VARS.includes(k))) { env[k] = v; continue; }
-    if (SECRET_NAME.test(k) || /^(SSH_|GIT_|GH_|GITHUB_|AWS_)/.test(k)) continue;
-    if (/^CLAUDE/.test(k) && !KEEP_CLAUDE.test(k)) continue;
-    env[k] = v;
+    if (ENV_ALLOWED.test(k) || passEnv.includes(k) || (claudeAuth && (CLAUDE_AUTH_VARS.includes(k) || AGENT_ENV_ALLOWED.test(k)))) env[k] = v;
   }
   const tmp = path.join(runDir, "tmp");
   Object.assign(env, {
@@ -123,18 +124,48 @@ function assertAvailable() {
   }
 }
 
+// Finds processes that left the group (setsid) by their environment marker or by having been seen as a descendant.
+// Best effort: one that clears its environment and detaches between two scans is missed, but stays sandboxed.
+const PS = ["/bin/ps", ["-axEww", "-o", "pid=,ppid=,lstart=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10000 }];
+function tracker(marker) {
+  const seen = new Map(); // pid -> start time, so a reused pid is never mistaken for ours
+  const scan = (text) => {
+    const now = new Map();
+    for (const line of String(text).split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s(.*)$/.exec(line);
+      if (m) now.set(Number(m[1]), { ppid: Number(m[2]), start: m[3], ours: m[4].includes(marker) });
+    }
+    const live = (pid) => now.has(pid) && seen.get(pid) === now.get(pid).start;
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [pid, p] of now) if (!live(pid) && (p.ours || live(p.ppid))) { seen.set(pid, p.start); grew = true; }
+    }
+    return [...seen.keys()].filter(live);
+  };
+  return {
+    poll: () => execFile(...PS, (e, out) => { if (!e) scan(out); }),
+    reap: () => {
+      try { for (const pid of scan(execFileSync(...PS))) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } } catch { /* ps failed */ }
+    },
+  };
+}
+
 const active = new Set();
-const killAll = () => { for (const kill of active) kill("SIGKILL"); };
+const killAll = () => { for (const abort of active) abort(); };
 
 // Runs an untrusted command. `profile` null means --no-sandbox. The command gets its own session, so it has no
-// controlling terminal, and its process group is killed when it ends or times out.
+// controlling terminal, and its process group and tracked descendants are killed when it ends or times out.
 function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null }) {
   if (profile === undefined) throw new Error("runUntrusted: profile is required"); // never fall back to no sandbox
   return new Promise((resolve) => {
     const [bin, argv] = profile === null ? [cmd, args] : [SANDBOX_EXEC, ["-p", profile, cmd, ...args]];
-    const child = spawn(bin, argv, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const id = crypto.randomUUID();
+    const child = spawn(bin, argv, { cwd, env: { ...env, FRAPPE_RUNNER_ID: id }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const killGroup = (sig) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* already gone */ } };
-    active.add(killGroup);
+    const strays = tracker("FRAPPE_RUNNER_ID=" + id);
+    const polling = setInterval(strays.poll, 1000);
+    const abort = () => { killGroup("SIGKILL"); strays.reap(); };
+    active.add(abort);
     const tail = { out: "", err: "" };
     const file = logFile ? fs.createWriteStream(logFile) : null;
     const collect = (k) => (d) => { tail[k] = (tail[k] + d).slice(-1024 * 1024); if (file) file.write(d); };
@@ -145,15 +176,17 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
     let drain;
     const soft = setTimeout(() => { timedOut = true; killGroup("SIGTERM"); hard = setTimeout(() => killGroup("SIGKILL"), 5000); }, timeoutMs);
     const finish = (res) => {
-      clearTimeout(soft); clearTimeout(hard); clearTimeout(drain);
-      active.delete(killGroup);
+      clearTimeout(soft); clearTimeout(hard); clearTimeout(drain); clearInterval(polling);
+      strays.reap();
+      active.delete(abort);
       const done = () => resolve({ out: tail.out.trim(), err: tail.err.trim(), ...(timedOut ? { timedOut } : {}), ...res });
       if (file) file.end(done); else done();
     };
     child.on("error", (e) => finish({ ok: false, code: null, error: e.message }));
     child.on("exit", () => {
       killGroup("SIGKILL"); // background leftovers also hold the pipes open
-      drain = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 2000); // so does one that left the group
+      strays.reap(); // so do those that left the group
+      drain = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 2000);
     });
     child.on("close", (code) => finish({ ok: code === 0 && !timedOut, code }));
   });

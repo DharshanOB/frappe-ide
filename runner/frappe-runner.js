@@ -15,7 +15,7 @@ const USAGE = `usage:
   frappe-runner run <issue#> --repo-dir <path> [--repo o/n] [--base main] [--pr] [--verify cmd] [--agent-cmd cmd]
   frappe-runner watch --repo-dir <path> [--label ai-run] [--trusted user1,user2] [--interval 300] [--once]
 limits:  [--budget 5] [--timeout 1800] [--daily-runs 10] [--daily-budget 25]
-sandbox: [--pass-env NAME,NAME] [--allow-keychain] [--no-sandbox]   (the last two are refused by watch)`;
+sandbox: [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;
 
 // Sandboxed commands have their own session, so Ctrl-C does not reach them by itself.
 for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => { killAll(); process.exit(code); });

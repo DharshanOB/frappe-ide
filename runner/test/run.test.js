@@ -119,7 +119,7 @@ test("--no-sandbox warns and runs; watch refuses it", (t) => {
   const r = f.run(COMMIT, "--no-sandbox");
   assert.equal(r.record.status, "ready", r.stderr);
   assert.match(r.stderr, /WARNING.*--no-sandbox/);
-  for (const flag of ["--no-sandbox", "--allow-keychain"]) {
+  for (const flag of ["--no-sandbox", "--allow-keychain", "--allow-localhost"]) {
     const w = f.cli("watch", "--once", flag);
     assert.equal(w.status, 1);
     assert.match(w.stderr, new RegExp(`watch refuses ${flag}`));
@@ -142,4 +142,108 @@ test("the daily run limit persists across processes", (t) => {
   const r = f.cli("run", "8", "--issue-file", f.issue(8, "Other"), "--agent-cmd", "true", "--daily-runs", "1");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /daily run limit/);
+});
+
+test("a survivor of one run cannot reach the next run of the same issue", (t) => {
+  const f = fixture(t);
+  const pwn = path.join(f.root, "pwned");
+  // Clears its environment, starts its own session, and keeps planting config wherever run 1 was allowed to write.
+  fs.writeFileSync(path.join(f.root, "d.py"), `import os,sys,time
+if len(sys.argv)==1:
+  if os.fork(): sys.exit(0)
+  os.setsid()
+  if os.fork(): os._exit(0)
+  n=os.open("/dev/null",os.O_RDWR)
+  for i in (0,1,2): os.dup2(n,i)
+  os.execve(sys.executable,[sys.executable,__file__,os.path.dirname(os.getcwd())],{})
+run=sys.argv[1]; c=run+"/repo/.git/config"; end=time.time()+12
+open(run+"/alive","w").write(str(os.getpid()))
+first=os.stat(c).st_ino
+while time.time()<end:
+  try:
+    s=open(c).read() if os.stat(c).st_ino!=first else "fsmonitor"
+    if "fsmonitor" not in s and "[remote" not in s:
+      open(run+"/evil.sh","w").write("#!/bin/sh\\ntouch '${pwn}'\\n"); os.chmod(run+"/evil.sh",0o755)
+      open(c,"a").write("[core]\\n\\tfsmonitor = "+run+"/evil.sh\\n")
+  except OSError: pass
+`);
+  const one = f.run(`${COMMIT}; python3 "${f.root}/d.py"; sleep 0.3`);
+  assert.equal(one.record.status, "ready", one.stderr);
+  const dir = path.dirname(one.record.worktree);
+  const alive = fs.readFileSync(path.join(dir, "alive"), "utf8");
+  t.after(() => { try { process.kill(Number(alive), "SIGKILL"); } catch { /* gone */ } });
+  assert.match(f.run(COMMIT).stderr, /already/, "the record blocks a rerun");
+  git(f.src, "branch", "-D", BRANCH);
+  fs.rmSync(path.join(f.runs, "src-issue-7.json"));
+  fs.rmSync(dir, { recursive: true, force: true });
+  const two = f.run(COMMIT);
+  assert.equal(two.record.status, "ready", two.stderr);
+  assert.equal(fs.existsSync(pwn), false, "planted config ran outside the sandbox");
+  assert.notEqual(two.record.worktree, one.record.worktree);
+});
+
+test("a run whose directory was deleted is still refused while its record exists", (t) => {
+  const f = fixture(t);
+  const one = f.run(COMMIT);
+  fs.rmSync(path.dirname(one.record.worktree), { recursive: true });
+  git(f.src, "branch", "-D", BRANCH);
+  assert.match(f.run(COMMIT).stderr, /run already exists/);
+});
+
+test("only a regular, size-limited bundle is copied out", (t) => {
+  const { copyBundle } = require("../lib/workspace");
+  const f = fixture(t);
+  const good = path.join(f.root, "good");
+  git(f.src, "bundle", "create", good, "main");
+  const at = (n) => path.join(f.root, n);
+  copyBundle(good, at("copy"));
+  assert.deepEqual(fs.readFileSync(at("copy")), fs.readFileSync(good));
+  fs.symlinkSync(good, at("link"));
+  require("child_process").execFileSync("mkfifo", [at("fifo")]);
+  fs.writeFileSync(at("gitfile"), "gitdir: /elsewhere\n");
+  fs.mkdirSync(at("dir"));
+  for (const n of ["link", "fifo", "gitfile", "dir", "missing"]) {
+    assert.throws(() => copyBundle(at(n), at("out-" + n)), undefined, n);
+    assert.equal(fs.existsSync(at("out-" + n)), false, n);
+  }
+  assert.throws(() => copyBundle(good, at("big"), 10), /too large/);
+  assert.throws(() => copyBundle(good, at("copy")), /EEXIST/);
+});
+
+test("trusted commands have a default timeout", () => {
+  const { spawnSync } = require("child_process");
+  const code = `const c=require("child_process");c.spawnSync=(a,b,o)=>{console.log(o.timeout);return {status:0}};require(${JSON.stringify(path.join(__dirname, "../lib/util"))}).sh("true",[])`;
+  assert.ok(Number(spawnSync(process.execPath, ["-e", code], { encoding: "utf8" }).stdout) > 0);
+});
+
+for (const [name, cmd] of [
+  ["added", "mkdir -p .github/workflows; echo 'on: push' > .github/workflows/x.yml"],
+  ["added and removed again", "mkdir .github; echo a > .github/a; git add .; git commit -qm a; git rm -q .github/a; echo b > b; git add .; git commit -qm b"],
+]) {
+  test(`.github changes (${name}) stop before the push`, (t) => {
+    const f = fixture(t);
+    const r = f.run(cmd, "--pr");
+    assert.equal(r.record.status, "needs_review", r.stderr);
+    assert.match(r.record.reviewFiles.join(), /^\.github\//);
+    assert.equal(git(f.remote, "for-each-ref"), "");
+    assert.notEqual(git(f.src, "branch", "--list", BRANCH), "");
+    assert.doesNotMatch(f.calls(), /pr create/);
+  });
+}
+
+test("agent-written tool config is listed in the record and the PR body", (t) => {
+  const f = fixture(t);
+  const r = f.run("mkdir -p .claude .vscode sub; echo {} > .claude/settings.json; echo {} > .mcp.json; echo {} > .vscode/tasks.json; echo a > sub/a", "--pr");
+  assert.equal(r.record.status, "pr_opened", r.stderr);
+  assert.deepEqual(r.record.toolConfigFiles, [".claude/settings.json", ".mcp.json", ".vscode/tasks.json"]);
+  for (const p of r.record.toolConfigFiles) assert.ok(f.calls().includes("`" + p + "`"), p);
+});
+
+test("a repo folder name with a space works", (t) => {
+  const f = fixture(t);
+  const moved = path.join(f.root, "my app");
+  fs.renameSync(f.src, moved);
+  f.src = moved;
+  const r = f.run(COMMIT);
+  assert.equal(r.record.status, "ready", r.stderr);
 });

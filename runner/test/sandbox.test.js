@@ -12,7 +12,7 @@ const DENIED = /Operation not permitted/;
 
 test("credential files under HOME cannot be read", async (t) => {
   const f = fixture(t);
-  for (const p of [".ssh/id_test", ".config/gh/hosts.yml", ".netrc", ".git-credentials", ".aws/credentials"]) {
+  for (const p of [".ssh/id_test", ".config/gh/hosts.yml", ".netrc", ".git-credentials", ".aws/credentials", ".pgpass", ".my.cnf", ".vault-token", ".terraform.d/credentials.tfrc.json"]) {
     assert.ok(fs.readFileSync(path.join(f.home, p), "utf8"), "control: readable outside the sandbox");
     const r = await sandboxed(f, `cat "$HOME/${p}"`);
     assert.equal(r.ok, false, p);
@@ -100,14 +100,19 @@ test("processes outside the sandbox cannot be signalled", async (t) => {
   assert.equal(victim.exitCode, null);
 });
 
-test("environment drops tokens and the ssh agent, and keeps ordinary variables", () => {
-  const base = { PATH: "/bin", HOME: "/h", FRAPPE_SITE: "x", GH_TOKEN: "1", GITHUB_TOKEN: "2", SSH_AUTH_SOCK: "3", AWS_PROFILE: "4", MY_API_KEY: "5", CLAUDE_CODE_MESSAGING_SOCKET: "6", ANTHROPIC_API_KEY: "7", OPENAI_API_KEY: "8" };
+test("environment is an allowlist; --pass-env adds to it", () => {
+  const secrets = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "AWS_PROFILE", "MY_API_KEY", "CLAUDE_CODE_MESSAGING_SOCKET", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+    "STRIPE_KEY", "GITHUB_PAT", "PGPASS", "DATABASE_URL", "ENCRYPTION_KEY", "HOMEBREW_GITHUB_API_TOKEN", "NPM_AUTH", "MYSQL_PWD", "SOMETHING_NEW"];
+  const plain = { PATH: "/bin", HOME: "/h", USER: "u", LOGNAME: "u", SHELL: "/bin/zsh", LANG: "C", LC_ALL: "C", TERM: "xterm", TZ: "UTC", HTTPS_PROXY: "p", no_proxy: "n", NODE_EXTRA_CA_CERTS: "/ca" };
+  const base = { ...plain, ...Object.fromEntries(secrets.map((k) => [k, "secret"])) };
   const env = buildEnv({ runDir: "/r", base });
-  for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "AWS_PROFILE", "MY_API_KEY", "CLAUDE_CODE_MESSAGING_SOCKET", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) assert.equal(k in env, false, k);
-  assert.equal(env.FRAPPE_SITE, "x");
+  for (const k of secrets) assert.equal(k in env, false, k);
+  for (const [k, v] of Object.entries(plain)) assert.equal(env[k], v, k);
   assert.equal(env.TMPDIR, "/r/tmp");
-  assert.equal(buildEnv({ runDir: "/r", base, claudeAuth: true }).ANTHROPIC_API_KEY, "7");
-  assert.equal(buildEnv({ runDir: "/r", base, passEnv: ["OPENAI_API_KEY"] }).OPENAI_API_KEY, "8");
+  const agent = buildEnv({ runDir: "/r", base, claudeAuth: true });
+  assert.equal(agent.ANTHROPIC_API_KEY, "secret");
+  assert.equal("CLAUDE_CODE_MESSAGING_SOCKET" in agent, false);
+  assert.equal(buildEnv({ runDir: "/r", base, passEnv: ["DATABASE_URL"] }).DATABASE_URL, "secret");
   for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"]) assert.throws(() => buildEnv({ runDir: "/r", base, passEnv: [k] }), /never/);
 });
 
@@ -147,4 +152,42 @@ if os.fork()==0:
 '; echo done`);
   assert.equal(r.out, "done");
   assert.ok(Date.now() - started < 10000);
+});
+
+test("localhost is unreachable by default and reachable with allowLocalhost", async (t) => {
+  const f = fixture(t);
+  const lan = Object.values(require("os").networkInterfaces()).flat().filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address);
+  let hits = 0;
+  const server = net.createServer((c) => { hits++; c.end(); });
+  await new Promise((r) => server.listen(0, "::", r));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const connect = (host) => `"${process.execPath}" -e 'require("net").connect(${port},"${host}").on("connect",()=>process.exit(0)).on("error",(e)=>{console.error(e.code);process.exit(3)})'`;
+  for (const host of ["127.0.0.1", "::1", "localhost", "0.0.0.0", ...lan]) {
+    const r = await sandboxed(f, connect(host));
+    assert.equal(r.code, 3, `${host} was reachable`);
+    assert.match(r.err, /EPERM/, host);
+  }
+  assert.equal(hits, 0);
+  assert.equal((await sandboxed(f, connect("127.0.0.1"), { allowLocalhost: true })).ok, true);
+});
+
+test("the run dir itself cannot be replaced by a symlink", async (t) => {
+  const f = fixture(t);
+  const run = path.join(f.root, "run");
+  await sandboxed(f, `cd / && rm -rf "${run}"; ln -s "${f.src}" "${run}"`);
+  assert.equal(fs.lstatSync(run).isDirectory(), true);
+});
+
+test("a descendant that left the process group is killed", async (t) => {
+  const f = fixture(t);
+  const r = await sandboxed(f, `python3 -c 'import os,time
+pid=os.fork()
+if pid==0:
+  os.setsid(); time.sleep(20)
+else: print(pid)
+'`);
+  await new Promise((res) => setTimeout(res, 200));
+  assert.match(r.out, /^\d+$/);
+  assert.throws(() => process.kill(Number(r.out), 0), /ESRCH/);
 });
