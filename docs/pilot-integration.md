@@ -37,9 +37,10 @@ A bench is a Pilot bench if it is inside Pilot's benches directory. A `bench_pat
 There are no tools for drop-site, drop, restore, uninstall-app, remove-app, get-app or setup.
 
 ## Project context
-`.frappe-ide.json` in the project folder (the server's working directory, which Zed sets to the project root; `FRAPPE_PROJECT_DIR` overrides it) holds the selected `bench`, `site` and `app`. `frappe_set_context`, `frappe_get_context` and `scripts/frappe use` read and write it; other keys, such as `repo`, are kept. It is not searched for in parent folders.
+`.frappe-ide.json` in the project folder (the server's working directory, which Zed sets to the project root; `FRAPPE_PROJECT_DIR` overrides it) holds the selected `bench`, `site` and `app`. `frappe_set_context`, `frappe_get_context` and `scripts/frappe use` read and write it; other keys are kept. It is not searched for in parent folders.
 
 - Order for the bench: the argument, the context, `FRAPPE_BENCH_PATH`, the current directory.
+- `repo` (`owner/name`) is the GitHub repository of the issues. `frappe_list_issues` and `frappe_get_issue` default to it, as the issues panel does, and `frappe_get_context` shows it. A bad value is an error. No tool writes it: edit the file.
 - `site` defaults for commands that need one, `app` for `run-tests` (unless `--app`, `--module`, `--doctype` or `--module-def` is given), `frappe_app_overview` and `pilot_install_app`. Both apply only when the file also names a bench and that is the bench in use, so set the bench before (or with) them. `pilot_new_site` takes only the bench from it.
 - The file is untrusted. Its values pass the same checks as arguments, a bad value is an error (never a fallback), `site = "all"` is refused, it cannot add flags, and the write rule below applies unchanged.
 - It cannot select a bench inside the project folder (unless that is one of Pilot's own benches), because `bench` runs code from the bench folder. Pass `bench_path` if you mean it. So a project folder that contains plain benches needs `bench_path` or `FRAPPE_BENCH_PATH`.
@@ -67,7 +68,7 @@ Yes, for a developer working on one app in its own repository. `pilot dev setup`
 Caveats:
 - The default database is **SQLite**, which differs from a MariaDB production. Pass `--database mariadb` to match. Database and Frappe branch cannot be changed later.
 - The default Frappe branch is `develop` unless the checkout's branch is named `version-N`. On a feature branch, pass `--frappe-branch`.
-- The repository is outside the bench, so the DocType tools and `frappe_bench` cannot find the bench from the repository. Set `FRAPPE_BENCH_PATH` or pass `bench_path`.
+- The repository is outside the bench, so nothing finds the bench from the repository by itself. For the MCP tools and `scripts/frappe`, select it once in the project context (`frappe_set_context` or `scripts/frappe use`). Only the language server does not read the context: it needs `FRAPPE_BENCH_PATH` in the editor's environment.
 - `dev-*` benches are read-only to agents until added to `FRAPPE_WRITABLE_BENCHES`.
 - The site's login is `Administrator` / `admin`: local use only.
 - It is not for throwaway agent runs: an agent's code would run in the bench of your own checkout. Task B4 uses a separate `harness-*` bench with a new site per run.

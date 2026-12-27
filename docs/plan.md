@@ -4,18 +4,18 @@ Spec: `docs/tasks.md` (task ids) and `docs/features.md` (intent).
 
 **Goal:** a Frappe development harness for human developers and AI agents, on Zed.
 
-**Repos** (W = `/Users/harris/projects/.claude/worktrees/gallant-zhukovsky-606aec`)
+**Repos** (W = `<worktree>`)
 - R = `W/frappe-ide`, branch `feat/harness` (extension, runner, docs)
 - F = `W/Frappe-AI-IDE`, branch `feat/harness` (Zed fork)
-- Pilot (read and run only, never edit): `/Users/harris/pilot` (CLI `bin/pilot`, docs in `docs/`)
+- Pilot (read and run only, never edit): `<pilot>` (CLI `bin/pilot`, docs in `docs/`)
 
 ## Global Constraints
 - Edit files only inside R and F (plus a new `harness-*` bench and temp dirs).
-- Never modify, migrate, start, stop or drop the existing benches `ssie` and `farazon-bench`, or any bench under `/Users/harris/projects/frappe_docker` or `tally-bench`. Only a new bench whose name starts with `harness-` may be created, and only it may be dropped.
-- Never edit files in `/Users/harris/pilot` outside `benches/harness-*`.
+- Never modify, migrate, start, stop or drop any existing bench, inside or outside Pilot. Only a new bench whose name starts with `harness-` may be created, and only it may be dropped.
+- Never edit files in `<pilot>` outside `benches/harness-*`.
 - Do not push, create GitHub repos/issues/PRs, or publish anything. The controller does that.
 - JavaScript in R is zero-dependency Node (no npm packages). Tests use `node --test`.
-- Rust in F: build with `PATH=/opt/homebrew/opt/rustup/bin:$PATH CARGO_TARGET_DIR=/Users/harris/projects/Frappe-AI-IDE/target`; `cargo test -p github_issues_panel` and `cargo build -p zed` must pass. Never run `cargo clean`.
+- Rust in F: build with `PATH=/opt/homebrew/opt/rustup/bin:$PATH CARGO_TARGET_DIR=<fork checkout>/target`; `cargo test -p github_issues_panel` and `cargo build -p zed` must pass. Never run `cargo clean`.
 - Check free disk before large operations (`df -h /System/Volumes/Data`); stop and report BLOCKED if under 15 GB.
 - Destructive operations (drop-site of non-throwaway sites, restore, uninstall, drop bench not `harness-*`) are never exposed as agent tools.
 - Never use `rm -rf` with an unguarded variable. Never print tokens or passwords.
