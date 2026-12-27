@@ -22,24 +22,35 @@ function options(argv, names) {
     if (!names.includes(flag)) rest.push(argv[i]);
     else {
       const value = inline.length ? inline.join("=") : argv[++i];
-      if (value === undefined) throw new Error(`${flag} needs a value`);
+      // An empty value (an unset variable) must not select another bench.
+      if (!value) throw new Error(`${flag} needs a value`);
       found[flag.slice(2)] = value;
     }
   }
   return { found, rest };
 }
 
+// Answers to the three prompts; `repair` when the file has to be fixed with them.
 async function ask() {
-  const current = context.load();
-  const lines = readline.createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+  let current = {}, repair = false;
+  try { current = context.load(); } catch (e) {
+    console.error(`${e.message}\nAnswer to repair it: bad values are dropped.`);
+    repair = true;
+  }
+  const input = readline.createInterface({ input: process.stdin });
   const changes = {};
-  for (const key of ["bench", "site", "app"]) {
-    process.stdout.write(`${key} [${current[key] || "none"}]: `);
-    const { value = "" } = await lines.next();
-    if (value.trim()) changes[key] = value.trim();
+  try {
+    const lines = input[Symbol.asyncIterator]();
+    for (const key of ["bench", "site", "app"]) {
+      process.stdout.write(`${key} [${current[key] || "none"}]: `);
+      const { value = "" } = await lines.next();
+      if (value.trim()) changes[key] = value.trim();
+    }
+  } finally {
+    input.close(); // or the terminal's stdin keeps the process alive
   }
   process.stdout.write("\n");
-  return changes;
+  return { changes, repair };
 }
 
 const show = ({ file, bench, site, app }) => console.log(`${file}\nbench: ${bench || "none"}\nsite:  ${site || "none"}\napp:   ${app || "none"}`);
@@ -49,8 +60,9 @@ async function main([sub, ...argv]) {
     const asking = argv.includes("--ask");
     const { found, rest } = options(argv.filter((x) => x !== "--ask"), ["--bench", "--site", "--app"]);
     if (rest.length) throw new Error(USAGE);
-    const changes = asking ? { ...(await ask()), ...found } : found;
-    show(Object.keys(changes).length ? context.save(changes) : context.load());
+    const { changes, repair } = asking ? await ask() : { changes: {}, repair: false };
+    Object.assign(changes, found);
+    show(Object.keys(changes).length || repair ? context.save(changes, { repair }) : context.load());
     return 0;
   }
   const command = { migrate: "migrate", test: "run-tests" }[sub];

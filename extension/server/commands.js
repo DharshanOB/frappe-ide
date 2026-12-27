@@ -58,11 +58,12 @@ const TEST_SCOPE = ["--app", "--module", "--doctype", "--module-def"];
 
 // Validate a call, fill it from the project context, and return what to run and where.
 function planBench(a) {
-  const tpl = Object.hasOwn(BENCH_ALLOW, a.command) && BENCH_ALLOW[a.command];
-  if (!tpl) throw new Error("Command not allowed: " + a.command);
-  let extra = a.extra_args || [];
-  const runsTests = a.command === "run-tests" && Array.isArray(extra)
-    && !extra.some((x) => typeof x === "string" && TEST_SCOPE.includes(x.split("=")[0]));
+  // The type first: ["migrate"] would pass as a key and then miss the write check.
+  if (typeof a.command !== "string" || !Object.hasOwn(BENCH_ALLOW, a.command)) throw new Error("Command not allowed: " + JSON.stringify(a.command));
+  const tpl = BENCH_ALLOW[a.command];
+  let extra = a.extra_args === undefined ? [] : a.extra_args;
+  checkExtraArgs(a.command, extra);
+  const runsTests = a.command === "run-tests" && !extra.some((x) => TEST_SCOPE.includes(x.split("=")[0]));
   const wanted = [...(tpl.includes("{site}") ? ["site"] : []), ...(runsTests ? ["app"] : [])];
   const { bench, site, app } = context.withDefaults(a, wanted);
   if (!bench) throw new Error("No bench found. Set bench_path, frappe_set_context or $FRAPPE_BENCH_PATH.");

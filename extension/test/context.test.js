@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const { fixture, server, calls, bench } = require("./helpers");
 
 const WRAPPER = path.join(__dirname, "..", "..", "scripts", "frappe");
@@ -265,4 +265,117 @@ test("hooks named like object properties are reported as written", async (t) => 
   fs.writeFileSync(path.join(pkg, "hooks.py"), 'constructor = "a"\n');
   const r = await s.call("frappe_app_overview", { app: "shop", bench_path: root });
   assert.deepStrictEqual(JSON.parse(r.text).hooks, { constructor: '"a"' });
+});
+
+test("arguments of the wrong type are refused, never coerced past a check", async (t) => {
+  const { fx, s } = setup(t, null, { FRAPPE_BENCH_PATH: "" });
+  const ssie = bench(fx, "ssie");
+  for (const command of [["migrate"], ["run-tests"], ["build"], ["clear-cache"], ["version"], 1, null]) {
+    const r = await s.call("frappe_bench", { command, site: "s.localhost", bench_path: ssie });
+    assert.match(r.text, /Command not allowed/, JSON.stringify(command));
+  }
+  const base = { command: "migrate", site: "a.localhost", bench_path: bench(fx, "harness-a") };
+  const bad = [
+    ...[0, false, "", null, {}, [], [["--skip-failing"]]].map((extra_args) => ["frappe_bench", { ...base, extra_args }]).filter(([, a]) => !Array.isArray(a.extra_args) || a.extra_args.length),
+    ...[["a.localhost"], 0, false, null, ""].map((site) => ["frappe_bench", { ...base, command: "version", site }]),
+    ...["erpnext", 0, false, "", null, {}, [["erpnext"]]].map((apps) => ["pilot_new_site", { bench: "harness-a", site: "a.localhost", apps }]),
+    ["pilot_new_site", { bench: ["harness-a"], site: "a.localhost" }],
+    ["pilot_install_app", { bench: "harness-a", site: "a.localhost", app: ["erpnext"] }],
+  ];
+  for (const [name, args] of bad) assert.ok((await s.call(name, args)).error, name + JSON.stringify(args));
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+test("an empty or non-string bench_path never falls back to another bench", async (t) => {
+  const { fx, project, s } = setup(t, harness);
+  for (const bench_path of ["", 0, false, null, [], ["x"], {}]) {
+    for (const [name, args] of [["frappe_bench", { command: "migrate", site: "a.localhost" }], ["frappe_find_doctypes", { query: "x" }], ["frappe_app_overview", { app: "shop" }]]) {
+      assert.match((await s.call(name, { ...args, bench_path })).text, /bench_path/, name + JSON.stringify(bench_path));
+    }
+  }
+  for (const args of [["migrate", "--bench="], ["test", "--bench", ""], ["use", "--bench="]]) {
+    assert.notStrictEqual(wrapper(fx, project, args).status, 0, args.join(" "));
+  }
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+test("context site and app apply only when the context names the bench", async (t) => {
+  const { fx, s } = setup(t, { site: "a.localhost", app: "erpnext" }, { FRAPPE_BENCH_PATH: "" });
+  assert.match((await s.call("frappe_bench", { command: "migrate", bench_path: bench(fx, "harness-a") })).text, /needs `site`/);
+  assert.match((await s.call("pilot_install_app", { bench: "harness-a" })).text, /Invalid site/);
+  assert.match((await s.call("frappe_app_overview", { bench_path: bench(fx, "harness-a") })).text, /No app given/);
+  assert.strictEqual(JSON.parse((await s.call("frappe_get_context")).text).site, undefined);
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+test("set_context validates the merged context", async (t) => {
+  const { fx, s, file, write } = setup(t);
+  const unchanged = async (content, args) => {
+    write(content);
+    const before = fs.readFileSync(file, "utf8");
+    assert.ok((await s.call("frappe_set_context", args)).error, JSON.stringify([content, args]));
+    assert.strictEqual(fs.readFileSync(file, "utf8"), before);
+  };
+  const b = bench(fx, "harness-a");
+  await unchanged({}, { site: "a.localhost" });
+  await unchanged({}, { app: "erpnext" });
+  await unchanged({ bench: path.join(fx.root, "nope") }, { site: "a.localhost" });
+  await unchanged({ bench: b, app: "--x" }, { site: "a.localhost" });
+  await unchanged({ bench: b, site: "all" }, { app: "erpnext" });
+});
+
+test("scripts/frappe use --ask exits with stdin still open", async (t) => {
+  const { fx, project, read } = setup(t, harness);
+  const child = spawn(process.execPath, [WRAPPER, "use", "--ask"], {
+    cwd: project, env: { PATH: [fx.bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: fx.root },
+  });
+  t.after(() => child.kill("SIGKILL"));
+  child.stdout.resume();
+  child.stdin.write("\nb.localhost\n\n");
+  const code = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("hung"), 5000);
+    child.on("exit", (c) => { clearTimeout(timer); resolve(c); });
+  });
+  assert.strictEqual(code, 0);
+  assert.strictEqual(read().site, "b.localhost");
+});
+
+test("scripts/frappe use --ask recovers from a bad file", (t) => {
+  const { fx, project, file, write, read } = setup(t);
+  const b = bench(fx, "harness-a");
+  const ask = (input) => wrapper(fx, project, ["use", "--ask"], { input });
+
+  // Bad values are dropped, other keys kept.
+  write({ repo: "o/r", bench: path.join(fx.root, "nope"), site: "a.localhost" });
+  let r = ask(`${b}\nb.localhost\n\n`);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(read(), { repo: "o/r", bench: b, site: "b.localhost" });
+
+  write({ bench: b, site: "a.localhost", app: "--x" });
+  r = ask("\n\n\n");
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(read(), { bench: b, site: "a.localhost" });
+
+  // Unparsable: kept aside, not lost, and only once the answers are valid.
+  write("{ nope");
+  assert.notStrictEqual(ask(`${b}\n--x\n\n`).status, 0);
+  assert.strictEqual(fs.readFileSync(file, "utf8"), "{ nope");
+  r = ask(`${b}\n\n\n`);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(read(), { bench: b });
+  const backups = fs.readdirSync(project).filter((f) => f.endsWith(".bak"));
+  assert.deepStrictEqual(backups.map((f) => fs.readFileSync(path.join(project, f), "utf8")), ["{ nope"]);
+
+  // A link is still left alone.
+  const target = path.join(fx.root, "victim.json");
+  fs.writeFileSync(target, "{}");
+  fs.rmSync(file);
+  fs.symlinkSync(target, file);
+  assert.notStrictEqual(ask(`${b}\n\n\n`).status, 0);
+  assert.strictEqual(fs.readFileSync(target, "utf8"), "{}");
+});
+
+test("the context file is ignored by git", () => {
+  const ignored = fs.readFileSync(path.join(__dirname, "..", "..", ".gitignore"), "utf8").split("\n");
+  assert.ok(ignored.includes(".frappe-ide.json*"));
 });

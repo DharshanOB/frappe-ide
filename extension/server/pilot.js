@@ -167,7 +167,9 @@ function pilotTools({ run, text, fail, defaults }) {
       { bench: BENCH, site: SITE, apps: { type: "array", items: { type: "string" }, description: "Apps to install on it." } },
       async (a) => {
         const b = writableBench(a.bench);
-        const apps = (a.apps || []).map((x) => checkName(x, "app"));
+        const list = a.apps === undefined ? [] : a.apps;
+        if (!Array.isArray(list)) throw new Error(`Invalid apps: ${JSON.stringify(list)}`);
+        const apps = list.map((x) => checkName(x, "app"));
         checkSiteInside(b.dir, checkName(a.site, "site"));
         return exec(b, ["new-site", a.site, ...(apps.length ? ["--apps", ...apps] : [])], 600000);
       }, ["bench"]),

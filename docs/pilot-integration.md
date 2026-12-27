@@ -40,10 +40,11 @@ There are no tools for drop-site, drop, restore, uninstall-app, remove-app, get-
 `.frappe-ide.json` in the project folder (the server's working directory, which Zed sets to the project root; `FRAPPE_PROJECT_DIR` overrides it) holds the selected `bench`, `site` and `app`. `frappe_set_context`, `frappe_get_context` and `scripts/frappe use` read and write it; other keys, such as `repo`, are kept. It is not searched for in parent folders.
 
 - Order for the bench: the argument, the context, `FRAPPE_BENCH_PATH`, the current directory.
-- `site` defaults for commands that need one, `app` for `run-tests` (unless `--app`, `--module`, `--doctype` or `--module-def` is given), `frappe_app_overview` and `pilot_install_app`. Neither is carried to a bench other than the context's. `pilot_new_site` takes only the bench from it.
+- `site` defaults for commands that need one, `app` for `run-tests` (unless `--app`, `--module`, `--doctype` or `--module-def` is given), `frappe_app_overview` and `pilot_install_app`. Both apply only when the file also names a bench and that is the bench in use, so set the bench before (or with) them. `pilot_new_site` takes only the bench from it.
 - The file is untrusted. Its values pass the same checks as arguments, a bad value is an error (never a fallback), `site = "all"` is refused, it cannot add flags, and the write rule below applies unchanged.
 - It cannot select a bench inside the project folder (unless that is one of Pilot's own benches), because `bench` runs code from the bench folder. Pass `bench_path` if you mean it. So a project folder that contains plain benches needs `bench_path` or `FRAPPE_BENCH_PATH`.
-- A symlinked or unparsable file is neither used nor overwritten.
+- A project folder that is itself a bench, or lies inside one, can select that bench (auto-detection from the current directory finds it too). A cloned repository laid out as a bench is therefore usable as one, and `bench` runs code from it: do not open such a repository unless you trust it.
+- A symlinked or unparsable file is neither used nor overwritten, and `set_context` refuses to write a file whose values do not all validate. `scripts/frappe use --ask` repairs a regular file: it drops the bad values, and keeps a `.bak` copy of one it cannot parse.
 
 ## The wrapper
 `scripts/frappe use|migrate|test`, run from the project folder, uses the same context, flag list and write rule as `frappe_bench`. Your own development bench must therefore be in `FRAPPE_WRITABLE_BENCHES` for `migrate` and `test`. The tasks in `.zed/tasks.json` use it.

@@ -122,7 +122,8 @@ const tools = {
     async handler() {
       const { project, file, bench, site, app } = context.load();
       const effective = bench || context.findBench();
-      return text({ project, file, bench: effective, bench_from: bench ? "context" : effective ? "auto" : undefined, site, app, writable: effective ? isBenchWritable(effective) : false });
+      // Without a bench in the file, its site and app are not applied, so they are not reported.
+      return text({ project, file, bench: effective, bench_from: bench ? "context" : effective ? "auto" : undefined, site: bench && site, app: bench && app, writable: effective ? isBenchWritable(effective) : false });
     },
   },
   frappe_set_context: {

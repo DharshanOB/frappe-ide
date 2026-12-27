@@ -58,29 +58,42 @@ function inFile(file, fn) {
   try { return fn(); } catch (e) { throw new Error(`${file}: ${e.message}`); }
 }
 
+const has = (data, k) => data[k] !== undefined && data[k] !== null;
+const CHECKS = { bench: contextBench, site: contextSite, app: (value) => checkName(value, "app") };
+const validate = (data, project) =>
+  Object.fromEntries(KEYS.map((k) => [k, has(data, k) ? CHECKS[k](data[k], project) : undefined]));
+
 // The validated context. Any bad value is an error, so it never turns into another default.
 function load() {
   const project = projectDir();
   const file = path.join(project, FILE);
-  return inFile(file, () => {
-    const raw = read(file);
-    const has = (k) => raw[k] !== undefined && raw[k] !== null;
-    return {
-      project, file,
-      bench: has("bench") ? contextBench(raw.bench, project) : undefined,
-      site: has("site") ? contextSite(raw.site) : undefined,
-      app: has("app") ? checkName(raw.app, "app") : undefined,
-    };
-  });
+  return inFile(file, () => ({ project, file, ...validate(read(file), project) }));
+}
+
+// For a repair: remove the stored values that do not validate, and those left without a bench.
+function dropInvalid(data, changes, project) {
+  for (const k of KEYS) {
+    if (changes[k] !== undefined || !has(data, k)) continue;
+    try { CHECKS[k](data[k], project); } catch { delete data[k]; }
+  }
+  if (has(data, "bench") || changes.bench) return;
+  for (const k of ["site", "app"]) if (changes[k] === undefined) delete data[k];
 }
 
 // Set (or, with "", clear) bench, site and app; other keys in the file are kept.
-function save(changes) {
+// `repair` drops bad stored values, and replaces an unreadable file after keeping a copy of it.
+function save(changes, { repair = false } = {}) {
   const project = projectDir();
   const file = path.join(project, FILE);
   const given = KEYS.filter((k) => changes[k] !== undefined);
-  if (!given.length) throw new Error("Give a bench, site or app.");
-  const data = inFile(file, () => read(file));
+  if (!given.length && !repair) throw new Error("Give a bench, site or app.");
+  let data, unreadable = false;
+  try { data = inFile(file, () => read(file)); } catch (e) {
+    // Never a link or other special file.
+    if (!repair || !fs.lstatSync(file).isFile()) throw e;
+    data = {};
+    unreadable = true;
+  }
   const next = {};
   if (changes.bench !== undefined && changes.bench !== "") next.bench = contextBench(changes.bench, project);
   if (changes.site !== undefined && changes.site !== "") next.site = contextSite(changes.site);
@@ -94,23 +107,34 @@ function save(changes) {
   }
   for (const k of given) if (changes[k] === "") delete data[k];
   Object.assign(data, next);
-  if (next.site && typeof data.bench === "string") checkSiteInside(path.resolve(project, data.bench), next.site);
+  if (repair) dropInvalid(data, changes, project);
+  inFile(file, () => {
+    const merged = validate(data, project);
+    if (!merged.bench && (merged.site || merged.app)) throw new Error("select a bench first: site and app apply only to a selected bench");
+    if (merged.site) checkSiteInside(merged.bench, merged.site);
+  });
 
   // Written beside the file and renamed over it, so a link is replaced rather than followed.
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { flag: "wx" });
-  try { fs.renameSync(temp, file); } finally { fs.rmSync(temp, { force: true }); }
+  try {
+    if (unreadable) fs.copyFileSync(file, `${file}.${Date.now()}.bak`, fs.constants.COPYFILE_EXCL);
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
   return { file, bench: data.bench, site: data.site, app: data.app };
 }
 
 // Fill the bench, and the `wanted` of site and app, that a call omitted. Explicit values win, and
-// the context's site and app apply only to the context's bench.
+// the context's site and app apply only when it names the bench and that is the one in use.
 function withDefaults(args, wanted = []) {
+  const given = args.bench_path !== undefined;
+  // Only an omitted bench_path may fall back; "" or a non-string must not.
+  if (given && (typeof args.bench_path !== "string" || !args.bench_path)) throw new Error(`Invalid bench_path: ${JSON.stringify(args.bench_path)}`);
   const missing = wanted.filter((k) => args[k] === undefined);
-  const ctx = !args.bench_path || missing.length ? load() : {};
-  const bench = args.bench_path ? findBench(args.bench_path) : ctx.bench || findBench();
+  const ctx = !given || missing.length ? load() : {};
+  const bench = given ? findBench(args.bench_path) : ctx.bench || findBench();
   const out = { ...args, bench };
-  if (bench && (!ctx.bench || realpath(ctx.bench) === realpath(bench))) {
+  if (bench && ctx.bench && realpath(ctx.bench) === realpath(bench)) {
     for (const k of missing) out[k] = ctx[k];
   }
   return out;
@@ -128,7 +152,7 @@ function pilotDefaults(args, wanted) {
     if (!selected) throw new Error("No bench given and no Pilot bench selected.");
     out.bench = selected;
   }
-  if (!ctx.bench || out.bench === selected) {
+  if (selected && out.bench === selected) {
     for (const k of missing) if (k !== "bench") out[k] = ctx[k];
   }
   return out;
