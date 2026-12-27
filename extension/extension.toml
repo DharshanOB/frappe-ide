@@ -3,9 +3,14 @@ name = "Frappe IDE"
 version = "0.0.1"
 schema_version = 1
 authors = ["ShuryaR"]
-description = "Frappe development tools for Zed: snippets plus an MCP server exposing GitHub issues, DocType metadata and bench commands to agents."
+description = "Frappe development tools for Zed: snippets, a language server for DocTypes and hooks, and an MCP server exposing GitHub issues, DocType metadata and bench commands to agents."
 repository = "https://github.com/ShuryaR/Frappe-AI-IDE"
 
 snippets = ["./snippets/python.json", "./snippets/javascript.json"]
 
 [context_servers.frappe-tools]
+
+# Runs next to the default servers: Zed's "..." entry in `language_servers` includes it.
+[language_servers.frappe-lsp]
+name = "Frappe"
+languages = ["Python", "JavaScript"]
