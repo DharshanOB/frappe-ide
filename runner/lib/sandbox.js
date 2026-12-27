@@ -47,8 +47,9 @@ function findCommands(names, env) {
   return withReal(dirs.flatMap((d) => names.map((n) => path.join(d, n))));
 }
 
-// allowWrite, localPorts, unixSockets and denyExec serve the site steps (lib/site.js); the agent and --verify never get them.
-function buildProfile({ runDir, denyRead = [], allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], unixSockets = [], denyExec = [], env = process.env }) {
+// allowRead reopens parts of denyRead. The options after allowLocalhost serve the site steps (lib/site.js) only.
+// Listening is refused, or code that outlives its run could pose as a local service to a later one.
+function buildProfile({ runDir, denyRead = [], allowRead = [], allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], listenPort = null, unixSockets = [], denyExec = [], env = process.env }) {
   const root = fs.realpathSync(runDir);
   const hs = homes(env);
   const reads = hs.flatMap((h) => DENIED_HOME_PATHS.map((p) => path.join(h, p))).concat(denyRead);
@@ -73,6 +74,7 @@ ${withReal(allowWrite).map((p) => `(allow file-write* (subpath ${q(p)}))\n`).joi
 
 ; credentials
 (deny file-read* ${withReal(reads).map((p) => `(subpath ${q(p)})`).join(" ")})
+${allowRead.length ? `(allow file-read* ${withReal(allowRead).map((p) => `(subpath ${q(p)})`).join(" ")})\n(allow file-read-metadata ${withReal(allowRead).map((p) => `(literal ${q(path.dirname(p))}) (literal ${q(path.dirname(path.dirname(p)))})`).join(" ")})\n` : ""}(deny file-read* (regex #"^/(opt/homebrew|usr/local)/var/(mysql|postgresql[^/]*|db/redis)(/|$)"))
 (deny process-exec* (regex #"/(${names})$"))
 (deny process-exec* ${binaries.map((p) => `(literal ${q(p)})`).join(" ")})
 (deny file-read-data ${binaries.map((p) => `(literal ${q(p)})`).join(" ")})
@@ -85,7 +87,7 @@ ${withReal(allowWrite).map((p) => `(allow file-write* (subpath ${q(p)}))\n`).joi
 (deny process-exec* (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
 ${withReal(denyExec).map((p) => `(deny process-exec* (literal ${q(p)}))\n`).join("")}(deny network-outbound (remote unix-socket))
 (allow network-outbound (literal "/private/var/run/mDNSResponder") (remote unix-socket (subpath ${q(root)})))
-${withReal(unixSockets).map((p) => `(allow network-outbound (literal ${q(p)}))\n`).join("")}${allowLocalhost ? "" : '(deny network-outbound (remote ip "localhost:*"))\n'}${localPorts.map((p) => `(allow network-outbound (remote ip "localhost:${Number(p)}"))\n`).join("")}(deny file-read* (regex #"^/dev/ttys"))
+${withReal(unixSockets).map((p) => `(allow network-outbound (literal ${q(p)}))\n`).join("")}${allowLocalhost ? "" : '(deny network-outbound (remote ip "localhost:*"))\n'}${localPorts.map((p) => `(allow network-outbound (remote ip "localhost:${Number(p)}"))\n`).join("")}${allowLocalhost ? "" : `(deny network-bind network-inbound)\n(allow network-bind network-inbound (local unix-socket (subpath ${q(root)})))\n`}${listenPort ? `(deny network-outbound)\n(allow network-bind network-inbound (local ip "localhost:${Number(listenPort)}"))\n` : ""}(deny file-read* (regex #"^/dev/ttys"))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny signal)
 (allow signal (target same-sandbox))
@@ -158,12 +160,14 @@ const killAll = (all = false) => { for (const abort of [...active, ...(all ? kep
 // Runs an untrusted command. `profile` null means --no-sandbox. The command gets its own session, so it has no
 // controlling terminal, and its process group and tracked descendants are killed when it ends or times out.
 // `signal` stops it early. `keepOnKill` exempts it from killAll(), but not from killAll(true): dropping a site must survive the first Ctrl-C.
-function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, signal = null, keepOnKill = false }) {
+function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, signal = null, keepOnKill = false, input = null, onSpawn = null, softSignal = "SIGTERM" }) {
   if (profile === undefined) throw new Error("runUntrusted: profile is required"); // never fall back to no sandbox
   return new Promise((resolve) => {
     const [bin, argv] = profile === null ? [cmd, args] : [SANDBOX_EXEC, ["-p", profile, cmd, ...args]];
     const id = crypto.randomUUID();
-    const child = spawn(bin, argv, { cwd, env: { ...env, FRAPPE_RUNNER_ID: id }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, argv, { cwd, env: { ...env, FRAPPE_RUNNER_ID: id }, detached: true, stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"] });
+    if (input !== null) child.stdin.on("error", () => {}).end(input);
+    if (onSpawn && child.pid) onSpawn(child.pid); // sandbox-exec becomes the command, so this is its pid
     const killGroup = (sig) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* already gone */ } };
     const strays = tracker("FRAPPE_RUNNER_ID=" + id);
     const polling = setInterval(strays.poll, 1000);
@@ -179,7 +183,7 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
     let timedOut = false;
     let hard;
     let drain;
-    const soft = setTimeout(() => { timedOut = true; killGroup("SIGTERM"); hard = setTimeout(() => killGroup("SIGKILL"), 5000); }, timeoutMs);
+    const soft = setTimeout(() => { timedOut = true; killGroup(softSignal); hard = setTimeout(() => killGroup("SIGKILL"), softSignal === "SIGTERM" ? 5000 : 30000); }, timeoutMs);
     const finish = (res) => {
       clearTimeout(soft); clearTimeout(hard); clearTimeout(drain); clearInterval(polling);
       strays.reap();
@@ -194,7 +198,7 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
       strays.reap(); // so do those that left the group
       drain = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 2000);
     });
-    child.on("close", (code) => finish({ ok: code === 0 && !timedOut, code }));
+    child.on("close", (code, killedBy) => finish({ ok: code === 0 && !timedOut, code, ...(killedBy ? { killedBy } : {}) }));
   });
 }
 

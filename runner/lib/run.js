@@ -71,10 +71,12 @@ async function runIssue(n, rawOpts) {
     const prompt = buildPrompt(issue, repoDir);
     fs.writeFileSync(promptFile, prompt);
 
+    const secrets = target ? pilotSecrets(target) : null;
     const useKeychain = Boolean(opts["no-sandbox"] || opts["allow-keychain"]);
     const profile = opts["no-sandbox"] ? null : buildProfile({
       runDir, allowKeychain: useKeychain, allowLocalhost: Boolean(opts["allow-localhost"]),
-      denyRead: [path.join(common.out, "config"), ...(target ? pilotSecrets(target) : [])], // remote URLs can hold tokens
+      denyRead: [path.join(common.out, "config"), ...(secrets ? secrets.denyRead : [])], // remote URLs can hold tokens
+      allowRead: secrets ? secrets.allowRead : [],
     });
     const identity = { name: sh("git", ["config", "user.name"], { cwd: repoDir }).out, email: sh("git", ["config", "user.email"], { cwd: repoDir }).out };
     const envFor = (claudeAuth) => ({

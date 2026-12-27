@@ -8,7 +8,7 @@
 "use strict";
 const { parseArgs } = require("./lib/util");
 const { killAll } = require("./lib/sandbox");
-const { stopSites } = require("./lib/site");
+const { stopSites, STALE_ACCOUNTS } = require("./lib/site");
 const { runIssue } = require("./lib/run");
 const { watch } = require("./lib/watch");
 
@@ -24,7 +24,7 @@ sandbox: [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-san
 let signalled = false;
 for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
   process.on(sig, async () => {
-    if (signalled) { killAll(true); process.exit(code); }
+    if (signalled) { if (stopSites()) console.error("[runner] the site was not dropped. " + STALE_ACCOUNTS); killAll(true); process.exit(code); }
     signalled = true;
     const site = stopSites();
     killAll();

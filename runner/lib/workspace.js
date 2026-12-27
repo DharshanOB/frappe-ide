@@ -5,11 +5,13 @@ const fs = require("fs");
 const path = require("path");
 const { sh } = require("./util");
 
+// The user's git config can name filters that run commands on checkout, chosen by the checked-out .gitattributes.
+const NO_USER_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
-function git(cwd, args) {
-  const r = sh("git", args, { cwd });
+function git(cwd, args, env = {}) {
+  const r = sh("git", args, { cwd, env: { ...process.env, ...env } });
   if (!r.ok) throw new Error(`git ${args.find((a) => !a.startsWith("-") && !a.includes("=")) || ""} failed: ${r.err}`);
   return r.out;
 }
@@ -18,10 +20,10 @@ function git(cwd, args) {
 // been allowed to write in it: a leftover process from an earlier run can write only in that run's own directory.
 function createClone({ repoDir, clone, branch, baseSha }) {
   // --no-local makes git copy reachable objects only and ignore alternates; --no-hardlinks states the intent as well.
-  git(repoDir, [...NO_HOOKS, "clone", "--quiet", "--no-local", "--no-hardlinks", "--no-checkout", "--template=", repoDir, clone]);
-  if (!sh("git", ["cat-file", "-e", `${baseSha}^{commit}`], { cwd: clone }).ok) git(clone, [...NO_HOOKS, "fetch", "--quiet", "--no-tags", repoDir, baseSha]);
-  git(clone, [...NO_HOOKS, "checkout", "--quiet", "--no-track", "-B", branch, baseSha]);
-  git(clone, ["remote", "remove", "origin"]);
+  git(repoDir, [...NO_HOOKS, "clone", "--quiet", "--no-local", "--no-hardlinks", "--no-checkout", "--template=", repoDir, clone], NO_USER_CONFIG);
+  if (!sh("git", ["cat-file", "-e", `${baseSha}^{commit}`], { cwd: clone }).ok) git(clone, [...NO_HOOKS, "fetch", "--quiet", "--no-tags", repoDir, baseSha], NO_USER_CONFIG);
+  git(clone, [...NO_HOOKS, "checkout", "--quiet", "--no-track", "-B", branch, baseSha], NO_USER_CONFIG);
+  git(clone, ["remote", "remove", "origin"], NO_USER_CONFIG);
   fs.rmSync(path.join(clone, ".git", "FETCH_HEAD"), { force: true });
 }
 

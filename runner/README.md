@@ -23,10 +23,11 @@ Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `v
 Issue text is untrusted, so everything the agent or `--verify` runs is untrusted too.
 
 - **Writes** work only in the run directory. `TMPDIR` points inside it. `/tmp` and the shared macOS temp dir are not writable; plain `mktemp` ignores `TMPDIR` on macOS, so use `mktemp "$TMPDIR/x.XXXX"`.
-- **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
+- **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data, Homebrew's MariaDB, PostgreSQL and Redis data files and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
 - **Commands** `gh`, `security`, `git-credential-osxkeychain`, `launchctl`, `open` and `osascript` cannot run. Unix sockets, Apple events and most Mach services are blocked.
 - **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others, for example `DATABASE_URL` for `--verify` or an API key for `--agent-cmd`. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
 - **Localhost** is blocked, so tests that need MariaDB, Redis or a local web server fail. `--allow-localhost` opens every local service, including those of your other benches.
+- **Listening** on a port is blocked too, so a leftover process cannot pose as a local service. `--allow-localhost` allows it.
 - **The rest of the network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read.
 - Processes that detach are killed on a best-effort basis when a command ends. One that escapes this stays sandboxed and can write only in its own run directory.
 
@@ -46,7 +47,9 @@ node frappe-runner.js run 42 --repo-dir ~/code/my_app --pilot-bench harness-main
 
 `--pilot-bench` names a [Pilot](https://github.com/frappe/pilot) bench whose name starts with `harness-`; others are refused. `--pilot-app` is the app's Python package in the repository. The bench must use MariaDB on this Mac and must already have the apps yours requires (`pilot -b harness-main get-app ...`). It does not have to be running.
 
-After the branch is imported, the runner creates `run-<issue>-<random>.localhost`, installs the app from the imported commit, runs `migrate` and `run-tests --app <app>`, and always drops the site without a backup. Any failure, including a failed drop, gives `site_failed` and nothing is pushed. The result is in the record under `site`, the output in `<id>.site.log`. Ctrl-C drops the site before it exits. A site left by a crash is dropped by the next run on that bench. Runs on one bench wait for each other.
+After the branch is imported, the runner creates `run-<issue>-<random>.localhost`, installs the app from the imported commit, runs `migrate` and `run-tests --app <app>`, and always drops the site without a backup. Any failure, including a failed drop, gives `site_failed` and nothing is pushed. The result is in the record under `site`, the output in `<id>.site.log`. Ctrl-C lets a running `new-site` finish and drops the site before it exits; a second Ctrl-C exits at once. A site left by a crash is dropped by the next run on that bench; if that fails, the run stops and prints the command to use. Runs on one bench wait for each other.
+
+If Pilot itself is killed (a second Ctrl-C or a timeout), a temporary MariaDB account named `pilot_setup_*` can remain. The runner then prints how to find and remove it.
 
 ### What is sandboxed
 Every site step runs under `sandbox-exec`, with the same credential denials and environment allowlist as the agent. There are two profiles, because Pilot needs the MariaDB root password and the app's code must not get it.
@@ -55,18 +58,24 @@ Every site step runs under `sandbox-exec`, with the same credential denials and 
 |---|---|---|
 | Runs code from the issue run | no | **yes** |
 | Writes | the `harness-*` bench, a scratch directory, Pilot's crontab lock file | a private copy of the bench's `env` and site, deleted afterwards |
-| Localhost | all ports, and MariaDB's socket | MariaDB's port and two Redis servers started for this run |
+| Localhost | MariaDB (port and socket) and setup's own Redis | MariaDB's port and the run's own Redis |
+| Listening on ports | no | no |
 | Database | Pilot's root login | the site's own user, limited to the site's database |
-| Pilot's root password, other benches, the bench's own config | readable | not readable |
+| Pilot's benches directory (root password, other benches, this bench's config and sites) | readable | only this bench's `apps` and `env` are readable |
+| MariaDB's data directory | not readable | not readable |
+
+**Redis.** Frappe unpickles what Redis returns, so whoever answers can run code in the client. The runner never uses the bench's Redis ports or a server that is already running. It starts new servers on random ports with random passwords, separately for each setup step and for the app, and checks that the process it started is the one listening. Each server has its own sandbox, limited to its port.
+
+**MariaDB's data directory** is taken from the running server. If it cannot be found, the run is refused before the agent starts.
 
 Also, `crontab` and `sudo` are replaced by stubs in setup, because Pilot adds an hourly backup job for every new site and tries to edit `/etc/hosts`.
 
-With `--pilot-bench`, the agent and `--verify` cannot read Pilot's root password or other benches either. They still get no localhost.
+With `--pilot-bench`, the agent and `--verify` have the same read limits as the app column. They still get no localhost, and `--allow-localhost` is refused.
 
 ### What is not
 - **The app's code runs with an open network**, like the agent. It can send out what it can read, including `--pass-env` values.
-- **MariaDB is shared with your other benches.** The app's code can log in to any account whose password it knows or guesses. If the root password is also in a file outside Pilot's directory, the agent can read it there. The code can also load the server or fill the disk.
-- Outside the sandbox the runner itself copies the bench's `env`, checks out the commit and writes config files, all before any app code runs in that directory.
+- **MariaDB is shared with your other benches.** The app's code can log in to any account whose password it knows or guesses. If the root password is also in a file outside Pilot's directory, the agent can read it there. It can also load the server or fill the disk.
+- Outside the sandbox the runner itself copies the bench's `env`, checks out the commit (without your git config, so no filters run) and writes config files, all before any app code runs in that directory.
 - The bench is trusted: do not install apps in it that you would not run yourself.
 
 ### What does not work

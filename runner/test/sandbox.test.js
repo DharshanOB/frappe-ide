@@ -6,7 +6,8 @@ const net = require("net");
 const path = require("path");
 const { spawn } = require("child_process");
 const { fixture, git, initRepo, sandboxed } = require("./helpers");
-const { buildEnv } = require("../lib/sandbox");
+const sandbox = require("../lib/sandbox");
+const { buildEnv } = sandbox;
 
 const DENIED = /Operation not permitted/;
 
@@ -193,4 +194,20 @@ else: print(pid)
   await new Promise((res) => setTimeout(res, 200));
   assert.match(r.out, /^\d+$/);
   assert.throws(() => process.kill(Number(r.out), 0), /ESRCH/);
+});
+
+test("Homebrew's database files cannot be read", async (t) => {
+  const f = fixture(t);
+  const dirs = ["/opt/homebrew/var", "/usr/local/var"].filter((d) => fs.existsSync(d)).flatMap((d) => [...fs.readdirSync(d).filter((n) => /^(mysql|postgresql)/.test(n)).map((n) => path.join(d, n)), path.join(d, "db/redis")]).filter((d) => fs.existsSync(d));
+  if (!dirs.length) return t.skip("no Homebrew databases here");
+  for (const d of dirs) assert.equal((await sandboxed(f, `ls "${d}"`)).ok, false, d);
+});
+
+test("a timeout can send SIGINT first, so a command can clean up", async (t) => {
+  const f = fixture(t);
+  const runDir = path.join(f.root, "run");
+  fs.mkdirSync(path.join(runDir, "tmp"), { recursive: true });
+  const r = await sandbox.runUntrusted("sh", ["-c", "trap 'echo cleaned; exit 1' INT; while :; do sleep 0.1; done"], { profile: sandbox.buildProfile({ runDir, env: f.env }), cwd: runDir, env: sandbox.buildEnv({ runDir, base: f.env }), timeoutMs: 1000, softSignal: "SIGINT" });
+  assert.equal(r.timedOut, true);
+  assert.match(r.out, /cleaned/);
 });
