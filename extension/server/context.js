@@ -1,0 +1,137 @@
+// The project context: the bench, site and app chosen in the project's .frappe-ide.json.
+// The file is untrusted: its values pass the same checks as tool arguments, it grants no access,
+// it supplies no command or flag, and it cannot select a bench shipped inside the project.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { checkName, checkSiteInside, pilotBenchFor } = require("./pilot");
+
+const FILE = ".frappe-ide.json";
+const MAX_SIZE = 64 * 1024;
+const KEYS = ["bench", "site", "app"];
+
+const realpath = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+// Zed starts context servers in the project's root folder.
+const projectDir = () => path.resolve(process.env.FRAPPE_PROJECT_DIR || process.cwd());
+
+function findBench(start) {
+  // An explicit path never falls back: a typo must not select another bench.
+  if (start && !(fs.existsSync(start) && fs.statSync(start).isDirectory())) return null;
+  const cands = start ? [start] : [process.env.FRAPPE_BENCH_PATH, process.cwd()].filter(Boolean);
+  for (const c of cands) {
+    let d = path.resolve(c);
+    for (let i = 0; i < 6; i++) {
+      if (fs.existsSync(path.join(d, "apps")) && fs.existsSync(path.join(d, "sites"))) return d;
+      const p = path.dirname(d);
+      if (p === d) break;
+      d = p;
+    }
+  }
+  return null;
+}
+
+// A bench inside the project came with it, and `bench` runs code from the bench folder.
+function contextBench(value, project) {
+  const bench = typeof value === "string" && value ? findBench(path.resolve(project, value)) : null;
+  if (!bench) throw new Error(`no bench at ${JSON.stringify(value)}`);
+  const real = realpath(bench);
+  if (real.startsWith(realpath(project) + path.sep)) {
+    const pilot = pilotBenchFor(real);
+    if (!pilot || path.join(pilot.benches, pilot.name) !== real) throw new Error(`bench ${real} is inside the project; pass bench_path to use it`);
+  }
+  return bench;
+}
+function contextSite(value) {
+  if (value === "all") throw new Error("site 'all' cannot be a default");
+  return checkName(value, "site");
+}
+
+function read(file) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) { if (e.code === "ENOENT") return {}; throw e; }
+  if (!st.isFile() || st.size > MAX_SIZE) throw new Error("not a small regular file");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("not a JSON object");
+  return data;
+}
+function inFile(file, fn) {
+  try { return fn(); } catch (e) { throw new Error(`${file}: ${e.message}`); }
+}
+
+// The validated context. Any bad value is an error, so it never turns into another default.
+function load() {
+  const project = projectDir();
+  const file = path.join(project, FILE);
+  return inFile(file, () => {
+    const raw = read(file);
+    const has = (k) => raw[k] !== undefined && raw[k] !== null;
+    return {
+      project, file,
+      bench: has("bench") ? contextBench(raw.bench, project) : undefined,
+      site: has("site") ? contextSite(raw.site) : undefined,
+      app: has("app") ? checkName(raw.app, "app") : undefined,
+    };
+  });
+}
+
+// Set (or, with "", clear) bench, site and app; other keys in the file are kept.
+function save(changes) {
+  const project = projectDir();
+  const file = path.join(project, FILE);
+  const given = KEYS.filter((k) => changes[k] !== undefined);
+  if (!given.length) throw new Error("Give a bench, site or app.");
+  const data = inFile(file, () => read(file));
+  const next = {};
+  if (changes.bench !== undefined && changes.bench !== "") next.bench = contextBench(changes.bench, project);
+  if (changes.site !== undefined && changes.site !== "") next.site = contextSite(changes.site);
+  if (changes.app !== undefined && changes.app !== "") next.app = checkName(changes.app, "app");
+
+  // The old site and app belong to the old bench.
+  const same = () => typeof data.bench === "string" && realpath(path.resolve(project, data.bench)) === realpath(next.bench);
+  if (changes.bench === "" || (next.bench && !same())) {
+    delete data.site;
+    delete data.app;
+  }
+  for (const k of given) if (changes[k] === "") delete data[k];
+  Object.assign(data, next);
+  if (next.site && typeof data.bench === "string") checkSiteInside(path.resolve(project, data.bench), next.site);
+
+  // Written beside the file and renamed over it, so a link is replaced rather than followed.
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { flag: "wx" });
+  try { fs.renameSync(temp, file); } finally { fs.rmSync(temp, { force: true }); }
+  return { file, bench: data.bench, site: data.site, app: data.app };
+}
+
+// Fill the bench, and the `wanted` of site and app, that a call omitted. Explicit values win, and
+// the context's site and app apply only to the context's bench.
+function withDefaults(args, wanted = []) {
+  const missing = wanted.filter((k) => args[k] === undefined);
+  const ctx = !args.bench_path || missing.length ? load() : {};
+  const bench = args.bench_path ? findBench(args.bench_path) : ctx.bench || findBench();
+  const out = { ...args, bench };
+  if (bench && (!ctx.bench || realpath(ctx.bench) === realpath(bench))) {
+    for (const k of missing) out[k] = ctx[k];
+  }
+  return out;
+}
+
+// The same for the pilot_* tools, whose `bench` is a Pilot bench name.
+function pilotDefaults(args, wanted) {
+  const missing = wanted.filter((k) => args[k] === undefined);
+  if (!missing.length) return args;
+  const ctx = load();
+  const pilot = ctx.bench && pilotBenchFor(ctx.bench);
+  const selected = pilot && path.join(pilot.benches, pilot.name) === realpath(ctx.bench) ? pilot.name : undefined;
+  const out = { ...args };
+  if (out.bench === undefined) {
+    if (!selected) throw new Error("No bench given and no Pilot bench selected.");
+    out.bench = selected;
+  }
+  if (!ctx.bench || out.bench === selected) {
+    for (const k of missing) if (k !== "bench") out[k] = ctx[k];
+  }
+  return out;
+}
+
+module.exports = { findBench, load, save, withDefaults, pilotDefaults };

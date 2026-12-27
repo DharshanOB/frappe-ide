@@ -1,6 +1,7 @@
 [
   { "label": "Issues: list open", "command": "gh issue list --state open", "use_new_terminal": false, "reveal": "always" },
   { "label": "Issues: view #", "command": "gh issue view $ZED_CUSTOM_issue", "reveal": "always" },
-  { "label": "Bench: migrate", "command": "bench --site $ZED_CUSTOM_site migrate", "cwd": "$FRAPPE_BENCH_PATH", "reveal": "always" },
-  { "label": "Bench: run tests", "command": "bench --site $ZED_CUSTOM_site run-tests --app $ZED_CUSTOM_app", "cwd": "$FRAPPE_BENCH_PATH", "reveal": "always" }
+  { "label": "Frappe: switch bench/site/app", "command": "./scripts/frappe", "args": ["use", "--ask"], "cwd": "$ZED_WORKTREE_ROOT", "reveal": "always" },
+  { "label": "Bench: migrate", "command": "./scripts/frappe", "args": ["migrate"], "cwd": "$ZED_WORKTREE_ROOT", "reveal": "always" },
+  { "label": "Bench: run tests", "command": "./scripts/frappe", "args": ["test"], "cwd": "$ZED_WORKTREE_ROOT", "reveal": "always" }
 ]

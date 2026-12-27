@@ -12,7 +12,7 @@
 | `list-apps` with a site | `pilot -b <bench> frappe --site S list-apps` | `bench list-apps` |
 | `list-apps` without a site | `pilot -b <bench> list-apps` | `bench list-apps` |
 
-A bench is a Pilot bench if it is inside Pilot's benches directory. A `bench_path` that is given must exist and be inside a bench; it never falls back to `FRAPPE_BENCH_PATH` or the current directory.
+A bench is a Pilot bench if it is inside Pilot's benches directory. A `bench_path` that is given must exist and be inside a bench; it never falls back to the project context, `FRAPPE_BENCH_PATH` or the current directory.
 
 `extra_args` accepts only these flags. A value (`--flag value` or `--flag=value`) must match `^[A-Za-z0-9_][A-Za-z0-9._,-]*$`, so it cannot be a path or contain spaces (a DocType such as `Sales Invoice` cannot be passed).
 
@@ -35,6 +35,18 @@ A bench is a Pilot bench if it is inside Pilot's benches directory. A `bench_pat
 | `pilot_stop` | `-b B stop` | yes |
 
 There are no tools for drop-site, drop, restore, uninstall-app, remove-app, get-app or setup.
+
+## Project context
+`.frappe-ide.json` in the project folder (the server's working directory, which Zed sets to the project root; `FRAPPE_PROJECT_DIR` overrides it) holds the selected `bench`, `site` and `app`. `frappe_set_context`, `frappe_get_context` and `scripts/frappe use` read and write it; other keys, such as `repo`, are kept. It is not searched for in parent folders.
+
+- Order for the bench: the argument, the context, `FRAPPE_BENCH_PATH`, the current directory.
+- `site` defaults for commands that need one, `app` for `run-tests` (unless `--app`, `--module`, `--doctype` or `--module-def` is given), `frappe_app_overview` and `pilot_install_app`. Neither is carried to a bench other than the context's. `pilot_new_site` takes only the bench from it.
+- The file is untrusted. Its values pass the same checks as arguments, a bad value is an error (never a fallback), `site = "all"` is refused, it cannot add flags, and the write rule below applies unchanged.
+- It cannot select a bench inside the project folder (unless that is one of Pilot's own benches), because `bench` runs code from the bench folder. Pass `bench_path` if you mean it. So a project folder that contains plain benches needs `bench_path` or `FRAPPE_BENCH_PATH`.
+- A symlinked or unparsable file is neither used nor overwritten.
+
+## The wrapper
+`scripts/frappe use|migrate|test`, run from the project folder, uses the same context, flag list and write rule as `frappe_bench`. Your own development bench must therefore be in `FRAPPE_WRITABLE_BENCHES` for `migrate` and `test`. The tasks in `.zed/tasks.json` use it.
 
 ## Safety rules
 - **Write rule.** The four tools that change things, and `migrate`/`build`/`clear-cache`/`run-tests` on **any** bench (Pilot or not), work only on a bench named `harness-*` or listed in `FRAPPE_WRITABLE_BENCHES` (comma separated). The name is that of the real directory, and the bench is refused if its `apps` or `sites` directory is a link elsewhere. On a Pilot bench, `bench_path` must also resolve to the bench's own directory, not a nested one. A command for a site is refused if `sites/<site>` resolves outside the bench (`--site all` checks every entry). A single app linked elsewhere (as `pilot dev` does) is not checked.

@@ -7,6 +7,9 @@ use zed_extension_api::{self as zed, ContextServerId, LanguageServerId, Project,
 const MCP_FILES: &[(&str, &str)] = &[
     ("frappe-mcp/index.js", include_str!("../server/index.js")),
     ("frappe-mcp/pilot.js", include_str!("../server/pilot.js")),
+    ("frappe-mcp/context.js", include_str!("../server/context.js")),
+    ("frappe-mcp/commands.js", include_str!("../server/commands.js")),
+    ("frappe-mcp/overview.js", include_str!("../server/overview.js")),
 ];
 const LSP_FILES: &[(&str, &str)] = &[
     ("frappe-lsp/index.js", include_str!("../lsp/index.js")),

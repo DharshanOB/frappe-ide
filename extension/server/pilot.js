@@ -131,12 +131,16 @@ function startBench(b) {
   });
 }
 
-function pilotTools({ run, text, fail }) {
+function pilotTools({ run, text, fail, defaults }) {
   const BENCH = { type: "string", description: "Pilot bench name (see pilot_list_benches)." };
   const SITE = { type: "string", description: "Site name, e.g. dev.localhost." };
   const RULE = " Only for benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES.";
-  const tool = (description, properties, handler) =>
-    ({ description, inputSchema: { type: "object", properties, required: Object.keys(properties).filter((k) => k !== "apps") }, handler });
+  // `selected` arguments may be omitted: they come from the project context.
+  const tool = (description, properties, handler, selected = []) => ({
+    description: description + (selected.length ? ` Omitted ${selected.join(", ")} come from the project context.` : ""),
+    inputSchema: { type: "object", properties, required: Object.keys(properties).filter((k) => k !== "apps" && !selected.includes(k)) },
+    handler: selected.length ? (a) => handler(defaults(a, selected)) : handler,
+  });
   const exec = async (b, args, timeout) => {
     const r = await run(b.exe, ["-b", b.name, ...args], { cwd: b.benches, timeout });
     const out = { ok: r.ok, command: ["pilot", "-b", b.name, ...args].join(" "), stdout: r.stdout.slice(-8000), stderr: r.stderr.slice(-4000) };
@@ -156,9 +160,9 @@ function pilotTools({ run, text, fail }) {
       });
     }),
     pilot_list_apps: tool("List the apps in a Pilot bench.", { bench: BENCH },
-      async (a) => exec(existingBench(a.bench), ["list-apps"])),
+      async (a) => exec(existingBench(a.bench), ["list-apps"]), ["bench"]),
     pilot_list_site_apps: tool("List the apps installed on a site of a Pilot bench.", { bench: BENCH, site: SITE },
-      async (a) => exec(existingBench(a.bench), ["list-site-apps", checkName(a.site, "site")])),
+      async (a) => exec(existingBench(a.bench), ["list-site-apps", checkName(a.site, "site")]), ["bench", "site"]),
     pilot_new_site: tool("Create a site (Administrator password is Pilot's default)." + RULE,
       { bench: BENCH, site: SITE, apps: { type: "array", items: { type: "string" }, description: "Apps to install on it." } },
       async (a) => {
@@ -166,15 +170,15 @@ function pilotTools({ run, text, fail }) {
         const apps = (a.apps || []).map((x) => checkName(x, "app"));
         checkSiteInside(b.dir, checkName(a.site, "site"));
         return exec(b, ["new-site", a.site, ...(apps.length ? ["--apps", ...apps] : [])], 600000);
-      }),
+      }, ["bench"]),
     pilot_install_app: tool("Install an app that is already in the bench on a site." + RULE, { bench: BENCH, site: SITE, app: { type: "string" } },
       async (a) => {
         const b = writableBench(a.bench);
         checkSiteInside(b.dir, checkName(a.site, "site"));
         return exec(b, ["install-app", a.site, checkName(a.app, "app")], 600000);
-      }),
+      }, ["bench", "site", "app"]),
     pilot_start: tool("Start a bench's development processes in the background; returns the pid and log file." + RULE, { bench: BENCH },
-      async (a) => text(await startBench(writableBench(a.bench)))),
+      async (a) => text(await startBench(writableBench(a.bench))), ["bench"]),
     pilot_stop: tool("Stop a running bench." + RULE, { bench: BENCH }, async (a) => {
       const b = writableBench(a.bench);
       // Without a live pid, Pilot may stop whatever listens on the bench's ports, which may be another bench.
@@ -183,7 +187,7 @@ function pilotTools({ run, text, fail }) {
       if (!isAlive(child)) return fail(`Bench '${b.name}' is not running.`);
       child.kill("SIGTERM");
       return text({ ok: true, stopped: b.name, pid: child.pid });
-    }),
+    }, ["bench"]),
   };
 }
 

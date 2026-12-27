@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// Switch and use the project's bench, site and app (.frappe-ide.json), with the same rules as the
+// frappe_bench tool: see docs/pilot-integration.md.
+"use strict";
+const path = require("path");
+const readline = require("readline");
+const { spawnSync } = require("child_process");
+const context = require("../extension/server/context");
+const { planBench } = require("../extension/server/commands");
+
+const USAGE = `Usage, from the project folder:
+  frappe use [--bench PATH] [--site NAME] [--app NAME]   show or change the selection
+  frappe use --ask                                       change it by answering prompts
+  frappe migrate [--bench PATH] [--site NAME] [flags]
+  frappe test [--bench PATH] [--site NAME] [flags]       e.g. --app NAME, --failfast`;
+
+// Take `--name value` and `--name=value` for the given names; everything else is returned as is.
+function options(argv, names) {
+  const found = {}, rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    const [flag, ...inline] = argv[i].split("=");
+    if (!names.includes(flag)) rest.push(argv[i]);
+    else {
+      const value = inline.length ? inline.join("=") : argv[++i];
+      if (value === undefined) throw new Error(`${flag} needs a value`);
+      found[flag.slice(2)] = value;
+    }
+  }
+  return { found, rest };
+}
+
+async function ask() {
+  const current = context.load();
+  const lines = readline.createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+  const changes = {};
+  for (const key of ["bench", "site", "app"]) {
+    process.stdout.write(`${key} [${current[key] || "none"}]: `);
+    const { value = "" } = await lines.next();
+    if (value.trim()) changes[key] = value.trim();
+  }
+  process.stdout.write("\n");
+  return changes;
+}
+
+const show = ({ file, bench, site, app }) => console.log(`${file}\nbench: ${bench || "none"}\nsite:  ${site || "none"}\napp:   ${app || "none"}`);
+
+async function main([sub, ...argv]) {
+  if (sub === "use") {
+    const asking = argv.includes("--ask");
+    const { found, rest } = options(argv.filter((x) => x !== "--ask"), ["--bench", "--site", "--app"]);
+    if (rest.length) throw new Error(USAGE);
+    const changes = asking ? { ...(await ask()), ...found } : found;
+    show(Object.keys(changes).length ? context.save(changes) : context.load());
+    return 0;
+  }
+  const command = { migrate: "migrate", test: "run-tests" }[sub];
+  if (!command) throw new Error(USAGE);
+  const { found, rest } = options(argv, ["--bench", "--site"]);
+  const inv = planBench({ command, bench_path: found.bench, site: found.site, extra_args: rest });
+  console.error(`> ${path.basename(inv.cmd)} ${inv.args.join(" ")}   (in ${inv.bench})`);
+  const r = spawnSync(inv.cmd, inv.args, { cwd: inv.bench, stdio: "inherit" });
+  if (r.error) throw r.error;
+  return r.status ?? 1;
+}
+
+main(process.argv.slice(2)).then(
+  (code) => { process.exitCode = code; },
+  (e) => { console.error(e.message); process.exitCode = 1; });

@@ -4,9 +4,11 @@
 - **Language server** (`lsp/`) for Python and JavaScript files in a bench:
   - go to definition from a DocType name string, `frappe.ui.form.on("X"` or `class X(Document)` to the `.json`, `.py` and `.js` files; from a dotted path (`hooks.py`, `frappe.call`) to the function; from a `fixtures` entry to the DocType's json;
   - fieldname completion after `self.`, `doc.` and `frm.doc.` in DocType files, and in the third argument of `frappe.db.get_value("X", ...`.
-- **MCP server `frappe-tools`** for the Agent Panel: `frappe_list_issues`, `frappe_get_issue` (via `gh`), `frappe_find_doctypes`, `frappe_doctype_info`, `frappe_bench` (allowlisted), and for [Frappe Pilot](https://github.com/frappe/pilot): `pilot_list_benches`, `pilot_list_apps`, `pilot_list_site_apps`, `pilot_new_site`, `pilot_install_app`, `pilot_start`, `pilot_stop`.
+- **MCP server `frappe-tools`** for the Agent Panel: `frappe_list_issues`, `frappe_get_issue` (via `gh`), `frappe_find_doctypes`, `frappe_doctype_info`, `frappe_app_overview`, `frappe_get_context`/`frappe_set_context` (the project's bench, site and app, used as defaults by the others), `frappe_bench` (allowlisted), and for [Frappe Pilot](https://github.com/frappe/pilot): `pilot_list_benches`, `pilot_list_apps`, `pilot_list_site_apps`, `pilot_new_site`, `pilot_install_app`, `pilot_start`, `pilot_stop`.
 
 Agents may change a bench (Pilot or not) only if it is named `harness-*` or listed in `FRAPPE_WRITABLE_BENCHES` (comma separated, set in the environment Zed starts with). See ../docs/pilot-integration.md.
+
+`../scripts/frappe use|migrate|test` is the same selection and the same rules from a terminal or a Zed task.
 
 Tests: `node --test test/*.test.js`.
 
