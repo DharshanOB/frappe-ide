@@ -5,13 +5,16 @@ const fs = require("fs");
 const path = require("path");
 const { fixture, server, calls } = require("./helpers");
 
-function setup(t) {
+function setup(t, project) {
   const fx = fixture(t);
   fs.writeFileSync(path.join(fx.bin, "gh"), `#!/usr/bin/env node
 require("fs").appendFileSync(process.env.CALLS, JSON.stringify({ tool: "gh", args: process.argv.slice(2) }) + "\\n");
 console.log("[]");
 `, { mode: 0o755 });
-  return { fx, s: server(t, fx) };
+  const file = path.join(fx.root, ".frappe-ide.json");
+  const write = (c) => fs.writeFileSync(file, typeof c === "string" ? c : JSON.stringify(c));
+  if (project) write(project);
+  return { fx, write, s: server(t, fx) };
 }
 
 test("issue tools pass valid values to gh", async (t) => {
@@ -44,5 +47,37 @@ test("issue tools refuse flags and wrong types before running gh", async (t) => 
     ...["--web", "5", 0, -1, 1.5, null, [5]].map((limit) => ["frappe_list_issues", { limit }]),
   ];
   for (const [name, args] of bad) assert.match((await s.call(name, args)).text, /^Invalid /, name + JSON.stringify(args));
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+const repoArg = (c) => (c.args.includes("--repo") ? c.args[c.args.indexOf("--repo") + 1] : null);
+
+test("the repo defaults to the project file, and an explicit one wins", async (t) => {
+  const { fx, s, write } = setup(t, { repo: "frappe/erpnext", bench: "/nowhere" }); // a bad bench is no reason to hide the issues
+  for (const args of [{}, { repo: "o/r" }]) {
+    assert.ok(!(await s.call("frappe_list_issues", args)).error);
+    assert.ok(!(await s.call("frappe_get_issue", { number: 7, ...args })).error);
+  }
+  write({ repo: null });
+  assert.ok(!(await s.call("frappe_list_issues")).error);
+  assert.deepStrictEqual(calls(fx).map(repoArg), ["frappe/erpnext", "frappe/erpnext", "o/r", "o/r", null]);
+  write({ repo: "my_org/my.app-1" });
+  assert.strictEqual(JSON.parse((await s.call("frappe_get_context")).text).repo, "my_org/my.app-1");
+});
+
+test("a bad repo in the project file is an error, never another repo", async (t) => {
+  const { fx, s, write } = setup(t);
+  for (const repo of ["", "erpnext", "github.com/o/r", "https://github.com/o/r", "-o/r", "o-/r", "--web", "o/..", "o/.", "o/", "/r", "o/r\n", "o /r", "o/r;x", "o".repeat(40) + "/r", "o/" + "r".repeat(101), 1, ["o/r"], {}, false]) {
+    write({ repo });
+    for (const [tool, args] of [["frappe_list_issues", {}], ["frappe_get_issue", { number: 7 }], ["frappe_get_context", {}]]) {
+      const r = await s.call(tool, args);
+      assert.ok(r.error, tool + JSON.stringify(repo));
+      assert.match(r.text, /\.frappe-ide\.json: .*repo/);
+    }
+  }
+  for (const bad of ["{ nope", "[]"]) {
+    write(bad);
+    assert.ok((await s.call("frappe_list_issues")).error, bad);
+  }
   assert.deepStrictEqual(calls(fx), []);
 });

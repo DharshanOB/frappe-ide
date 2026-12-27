@@ -56,10 +56,14 @@ function doctypeFiles(bench) {
 const invalid = (label, value) => { throw new Error(`Invalid ${label}: ${JSON.stringify(value)}`); };
 const word = (value, label) => (typeof value === "string" && value && !value.startsWith("-") ? value : invalid(label, value));
 const positive = (value, label) => (Number.isSafeInteger(value) && value > 0 ? String(value) : invalid(label, value));
+function repoArgs(given) {
+  const repo = given === undefined ? context.loadRepo() : word(given, "repo");
+  return repo === undefined ? [] : ["--repo", repo];
+}
 const STATES = ["open", "closed", "all"];
 
 // ---------- tools ----------
-const REPO_PROP = { type: "string", description: "owner/name. Defaults to the repo of the current directory." };
+const REPO_PROP = { type: "string", description: "owner/name. Defaults to `repo` in the project's .frappe-ide.json, then to the repo of the current directory." };
 const BENCH_PROP = { type: "string", description: "Path to the bench. Defaults to the project context, then $FRAPPE_BENCH_PATH, then the cwd." };
 const NO_BENCH = "No bench found. Set bench_path, frappe_set_context or $FRAPPE_BENCH_PATH.";
 const tools = {
@@ -70,8 +74,7 @@ const tools = {
       const { state = "open", limit = 30, labels = [] } = a;
       if (!STATES.includes(state)) invalid("state", state);
       if (!Array.isArray(labels)) invalid("labels", labels);
-      const args = ["issue", "list", "--json", "number,title,state,labels,assignees,updatedAt,url", "--state", state, "--limit", positive(limit, "limit")];
-      if (a.repo !== undefined) args.push("--repo", word(a.repo, "repo"));
+      const args = ["issue", "list", "--json", "number,title,state,labels,assignees,updatedAt,url", "--state", state, "--limit", positive(limit, "limit"), ...repoArgs(a.repo)];
       if (a.assignee !== undefined) args.push("--assignee", word(a.assignee, "assignee"));
       for (const l of labels) args.push("--label", word(l, "label"));
       const r = await run("gh", args);
@@ -82,8 +85,7 @@ const tools = {
     description: "Get one GitHub issue with body and comments.",
     inputSchema: { type: "object", properties: { number: { type: "number" }, repo: REPO_PROP }, required: ["number"] },
     async handler(a) {
-      const args = ["issue", "view", positive(a.number, "number"), "--json", "number,title,state,body,labels,assignees,comments,url"];
-      if (a.repo !== undefined) args.push("--repo", word(a.repo, "repo"));
+      const args = ["issue", "view", positive(a.number, "number"), "--json", "number,title,state,body,labels,assignees,comments,url", ...repoArgs(a.repo)];
       const r = await run("gh", args);
       return r.ok ? text(JSON.parse(r.stdout)) : fail(r.stderr || "gh failed");
     },
@@ -127,13 +129,13 @@ const tools = {
     },
   },
   frappe_get_context: {
-    description: "Show the selected bench, site and app (from the project's .frappe-ide.json) that other tools use by default.",
+    description: "Show the selected bench, site, app and GitHub repo (from the project's .frappe-ide.json) that other tools use by default.",
     inputSchema: { type: "object", properties: {} },
     async handler() {
       const { project, file, bench, site, app } = context.load();
       const effective = bench || context.findBench();
       // Without a bench in the file, its site and app are not applied, so they are not reported.
-      return text({ project, file, bench: effective, bench_from: bench ? "context" : effective ? "auto" : undefined, site: bench && site, app: bench && app, writable: effective ? isBenchWritable(effective) : false });
+      return text({ project, file, bench: effective, bench_from: bench ? "context" : effective ? "auto" : undefined, site: bench && site, app: bench && app, repo: context.loadRepo(), writable: effective ? isBenchWritable(effective) : false });
     },
   },
   frappe_set_context: {

@@ -4,7 +4,7 @@ version = "0.0.1"
 schema_version = 1
 authors = ["ShuryaR"]
 description = "Frappe development tools for Zed: snippets, a language server for DocTypes and hooks, and an MCP server exposing GitHub issues, DocType metadata and bench commands to agents."
-repository = "https://github.com/ShuryaR/Frappe-AI-IDE"
+repository = "https://github.com/ShuryaR/frappe-ide"
 
 snippets = ["./snippets/python.json", "./snippets/javascript.json"]
 

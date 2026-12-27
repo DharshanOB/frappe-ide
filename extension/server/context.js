@@ -1,4 +1,4 @@
-// The project context: the bench, site and app chosen in the project's .frappe-ide.json.
+// The project context: the bench, site, app and GitHub repo chosen in the project's .frappe-ide.json.
 // The file is untrusted: its values pass the same checks as tool arguments, it grants no access,
 // it supplies no command or flag, and it cannot select a bench shipped inside the project.
 "use strict";
@@ -68,6 +68,20 @@ function load() {
   const project = projectDir();
   const file = path.join(project, FILE);
   return inFile(file, () => ({ project, file, ...validate(read(file), project) }));
+}
+
+// The same rule as the issues panel (RepoName::parse in the Benchpress fork): no host, no URL, no flag.
+const REPO = /^(?!-)[A-Za-z0-9_-]{1,39}(?<!-)\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
+// The file's `repo`, or undefined. As in the panel, every other key is ignored, so a missing bench does not hide the issues.
+function loadRepo() {
+  const file = path.join(projectDir(), FILE);
+  return inFile(file, () => {
+    const data = read(file);
+    if (!has(data, "repo")) return undefined;
+    if (typeof data.repo !== "string" || !REPO.test(data.repo)) throw new Error("`repo` must have the form owner/name, for example frappe/erpnext");
+    return data.repo;
+  });
 }
 
 // For a repair: remove the stored values that do not validate, and those left without a bench.
@@ -158,4 +172,4 @@ function pilotDefaults(args, wanted) {
   return out;
 }
 
-module.exports = { findBench, load, save, withDefaults, pilotDefaults };
+module.exports = { findBench, load, loadRepo, save, withDefaults, pilotDefaults };
