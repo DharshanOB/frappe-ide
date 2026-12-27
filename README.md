@@ -1,19 +1,14 @@
 # Frappe IDE
 
-A Frappe development harness (IDE plus agent workflow) for human developers and AI agents. Status: **project scaffold only, no code yet.**
+A Frappe development harness for people and AI agents, built on [Zed](https://zed.dev).
 
-## Idea so far
+- [extension/](extension/README.md): a Zed extension with snippets, a language server for DocTypes and hooks, and Frappe tools for agents
+- [runner/](runner/README.md): works on a GitHub issue with an agent in a macOS sandbox and returns a branch or a draft pull request
+- [scripts/](scripts/): `frappe` (bench, site and app switcher), `bundle-mac.sh` (build the app), `sync-upstream.sh` (update the fork)
+- **Benchpress**, our Zed fork with a GitHub Issues panel, is a separate repository: [ShuryaR/Frappe-AI-IDE](https://github.com/ShuryaR/Frappe-AI-IDE)
 
-- Build on top of **Zed** (or **T3 Code**) rather than from scratch. The choice is still open.
-- Integrate **Frappe Pilot**.
-- Support **ACP** so ACP-compatible agents can work inside it.
-- **Autonomous runs triggered from a GitHub issue**.
-- Show our **GitHub issues as tasks** inside the IDE.
+Start with [docs/setup.md](docs/setup.md). It also says what the runner's sandbox does **not** protect against; read that before running an agent on an issue.
 
-## Open decisions
+Status: in development, macOS only. See [docs/tasks.md](docs/tasks.md) for the task list and [docs/branding.md](docs/branding.md) for how Benchpress differs from Zed.
 
-- Base: Zed vs T3 Code
-- How Frappe Pilot plugs in
-- GitHub issues to tasks: scope and sync direction
-
-See [docs/features.md](docs/features.md) for the feature list and [docs/](docs/) for notes.
+License: GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)). Not affiliated with Zed Industries or Frappe Technologies.

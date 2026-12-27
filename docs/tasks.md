@@ -46,11 +46,11 @@ P0 = do first. `[x]` done and checked, `[~]` built but not fully tested, `[ ]` n
 ## F. Project and release (P2)
 - [ ] F1 Push `dev` to ShuryaR/Frappe-AI-IDE; remote for frappe-ide
 - [ ] F2 Track these as GitHub issues (issues are disabled on the fork)
-- [ ] F3 Name, icon, separate app identifier; do not ship as "Zed"
-- [ ] F4 GPL-3.0 compliance; LICENSE in frappe-ide
-- [ ] F5 Upstream sync routine for the fork
-- [ ] F6 CI and packaged macOS build
-- [ ] F7 Setup guide for teammates
+- [x] F3 Name, icon, separate app identifier; do not ship as "Zed" (many texts and logos inside the app still do: branding.md)
+- [~] F4 LICENSE and NOTICE here, FORK.md in the fork (no third-party license list for the app yet)
+- [~] F5 Upstream sync routine for the fork (tested on scratch repositories only)
+- [~] F6 CI and packaged macOS build (workflow has not run on GitHub yet; debug app only, not distributable)
+- [~] F7 Setup guide for teammates (nobody has followed it on a clean Mac yet)
 
 ## Suggested order
 A1-A2, B1-B4, C1, D1-D2, then E and F.

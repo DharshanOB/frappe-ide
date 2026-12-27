@@ -1,0 +1,25 @@
+Frappe IDE (the Benchpress extension, runner and scripts)
+Copyright (C) 2026 ShuryaR and contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It comes WITHOUT ANY WARRANTY. See the LICENSE file.
+
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Third-party code
+----------------
+The Node code has no dependencies. The compiled extension includes the Rust
+crates listed in extension/Cargo.lock, among them zed_extension_api
+(Copyright Zed Industries, Inc., Apache-2.0). Each has its own license.
+
+The Benchpress editor is a separate repository, a modified version of Zed
+(Copyright Zed Industries, Inc.), under GPL-3.0-or-later with parts under
+Apache-2.0. See FORK.md there.
+
+Names
+-----
+"Zed" and its logo belong to Zed Industries, Inc. "Frappe" belongs to Frappe
+Technologies Pvt. Ltd. They are used here only to say what this software works
+with. Neither company made, sponsors or endorses it.
