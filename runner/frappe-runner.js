@@ -8,17 +8,30 @@
 "use strict";
 const { parseArgs } = require("./lib/util");
 const { killAll } = require("./lib/sandbox");
+const { stopSites } = require("./lib/site");
 const { runIssue } = require("./lib/run");
 const { watch } = require("./lib/watch");
 
 const USAGE = `usage:
   frappe-runner run <issue#> --repo-dir <path> [--repo o/n] [--base main] [--pr] [--verify cmd] [--agent-cmd cmd]
   frappe-runner watch --repo-dir <path> [--label ai-run] [--trusted user1,user2] [--interval 300] [--once]
+site:    [--pilot-bench harness-<x> --pilot-app <app>]   (install, migrate and test on a throwaway site)
 limits:  [--budget 5] [--timeout 1800] [--daily-runs 10] [--daily-budget 25]
 sandbox: [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;
 
-// Sandboxed commands have their own session, so Ctrl-C does not reach them by itself.
-for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => { killAll(); process.exit(code); });
+// Sandboxed commands have their own session, so Ctrl-C does not reach them by itself. The first signal still waits for
+// a throwaway site to be dropped; a second one does not.
+let signalled = false;
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+  process.on(sig, async () => {
+    if (signalled) { killAll(true); process.exit(code); }
+    signalled = true;
+    const site = stopSites();
+    killAll();
+    if (site) { console.error("[runner] dropping the throwaway site; press Ctrl-C again to skip"); await site; }
+    process.exit(code);
+  });
+}
 
 (async () => {
   const opts = parseArgs(process.argv.slice(2));

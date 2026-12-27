@@ -7,6 +7,7 @@ const { createClone, commitLeftovers, branchSha, importBranch, changedFiles } = 
 const { buildPrompt, agentCommand, claudeCost } = require("./agent");
 const { loadIssue, createDraftPr } = require("./github");
 const { reserve, settle } = require("./limits");
+const { siteTarget, pilotSecrets, testOnSite } = require("./site");
 
 const runsDirOf = (opts) => path.resolve(opts["runs-dir"] || path.join(path.resolve(opts["repo-dir"] || "."), "..", ".frappe-runs"));
 
@@ -36,6 +37,7 @@ async function runIssue(n, rawOpts) {
   const limits = { budget, dailyRuns: positiveNumber(opts, "daily-runs", 10), dailyBudget: positiveNumber(opts, "daily-budget", 25) };
   const timeoutMs = positiveNumber(opts, "timeout", 1800) * 1000;
   const passEnv = opts["pass-env"] ? String(opts["pass-env"]).split(",").map((s) => s.trim()) : [];
+  const target = siteTarget(opts);
   checkIsolation(opts);
 
   const issue = loadIssue(n, opts);
@@ -72,7 +74,7 @@ async function runIssue(n, rawOpts) {
     const useKeychain = Boolean(opts["no-sandbox"] || opts["allow-keychain"]);
     const profile = opts["no-sandbox"] ? null : buildProfile({
       runDir, allowKeychain: useKeychain, allowLocalhost: Boolean(opts["allow-localhost"]),
-      denyRead: [path.join(common.out, "config")], // remote URLs can hold tokens
+      denyRead: [path.join(common.out, "config"), ...(target ? pilotSecrets(target) : [])], // remote URLs can hold tokens
     });
     const identity = { name: sh("git", ["config", "user.name"], { cwd: repoDir }).out, email: sh("git", ["config", "user.email"], { cwd: repoDir }).out };
     const envFor = (claudeAuth) => ({
@@ -108,6 +110,10 @@ async function runIssue(n, rawOpts) {
         files = changedFiles(repoDir, baseSha.out, sha);
       } catch (e) { importError = e.message; }
     }
+    // After the import, so the site gets exactly the commit that would be pushed. Skipped when it would not be pushed anyway.
+    if (target && record.commits > 0 && agent.ok && !importError && !(record.verify && !record.verify.ok)) {
+      record.site = await testOnSite({ target, repoDir, gitConfig: path.join(common.out, "config"), branch, sha, issueNumber: issue.number, runsDir, id, passEnv });
+    }
     const reviewFiles = files.filter((f) => REVIEW_FIRST.test(f));
     const toolConfigFiles = files.filter((f) => TOOL_CONFIG.test(f));
     if (reviewFiles.length) record.reviewFiles = reviewFiles;
@@ -116,6 +122,7 @@ async function runIssue(n, rawOpts) {
     else if (importError) record.status = "import_failed";
     else if (record.commits === 0) record.status = "no_changes";
     else if (opts.verify && !record.verify.ok) record.status = "verify_failed";
+    else if (record.site && !record.site.ok) record.status = "site_failed";
     else if (reviewFiles.length) {
       record.status = "needs_review";
       log(`not pushing ${branch}: it changes ${reviewFiles.join(", ")}`);

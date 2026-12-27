@@ -5,6 +5,7 @@ const { positiveNumber, log } = require("./util");
 const { listIssues, issueLabeledBy, trustedUsers } = require("./github");
 const { DailyLimitError } = require("./limits");
 const { runIssue, runsDirOf } = require("./run");
+const { siteTarget } = require("./site");
 
 // Issues of this repo that already have a run record.
 function finished(opts) {
@@ -18,6 +19,7 @@ async function watch(rawOpts) {
   for (const flag of ["no-sandbox", "allow-keychain", "allow-localhost"]) {
     if (rawOpts[flag]) throw new Error(`watch refuses --${flag}: it runs unattended on text written by other people`);
   }
+  siteTarget(rawOpts); // a wrong bench or app stops here, not after an agent has been paid for
   const opts = { ...rawOpts, "repo-dir": fs.realpathSync(path.resolve(rawOpts["repo-dir"] || ".")) };
   const label = opts.label || "ai-run";
   const interval = positiveNumber(opts, "interval", 300) * 1000;

@@ -47,7 +47,8 @@ function findCommands(names, env) {
   return withReal(dirs.flatMap((d) => names.map((n) => path.join(d, n))));
 }
 
-function buildProfile({ runDir, denyRead = [], allowKeychain = false, allowLocalhost = false, env = process.env }) {
+// allowWrite, localPorts, unixSockets and denyExec serve the site steps (lib/site.js); the agent and --verify never get them.
+function buildProfile({ runDir, denyRead = [], allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], unixSockets = [], denyExec = [], env = process.env }) {
   const root = fs.realpathSync(runDir);
   const hs = homes(env);
   const reads = hs.flatMap((h) => DENIED_HOME_PATHS.map((p) => path.join(h, p))).concat(denyRead);
@@ -68,7 +69,7 @@ function buildProfile({ runDir, denyRead = [], allowKeychain = false, allowLocal
 (deny file-write*)
 (allow file-write* (subpath ${q(root)}))
 (deny file-write-unlink file-write-create (literal ${q(root)}))
-(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))
+${withReal(allowWrite).map((p) => `(allow file-write* (subpath ${q(p)}))\n`).join("")}(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))
 
 ; credentials
 (deny file-read* ${withReal(reads).map((p) => `(subpath ${q(p)})`).join(" ")})
@@ -82,9 +83,9 @@ function buildProfile({ runDir, denyRead = [], allowKeychain = false, allowLocal
 (deny appleevent-send)
 (deny job-creation)
 (deny process-exec* (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
-(deny network-outbound (remote unix-socket))
+${withReal(denyExec).map((p) => `(deny process-exec* (literal ${q(p)}))\n`).join("")}(deny network-outbound (remote unix-socket))
 (allow network-outbound (literal "/private/var/run/mDNSResponder") (remote unix-socket (subpath ${q(root)})))
-${allowLocalhost ? "" : '(deny network-outbound (remote ip "localhost:*"))\n'}(deny file-read* (regex #"^/dev/ttys"))
+${withReal(unixSockets).map((p) => `(allow network-outbound (literal ${q(p)}))\n`).join("")}${allowLocalhost ? "" : '(deny network-outbound (remote ip "localhost:*"))\n'}${localPorts.map((p) => `(allow network-outbound (remote ip "localhost:${Number(p)}"))\n`).join("")}(deny file-read* (regex #"^/dev/ttys"))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny signal)
 (allow signal (target same-sandbox))
@@ -151,11 +152,13 @@ function tracker(marker) {
 }
 
 const active = new Set();
-const killAll = () => { for (const abort of active) abort(); };
+const kept = new Set();
+const killAll = (all = false) => { for (const abort of [...active, ...(all ? kept : [])]) abort(); };
 
 // Runs an untrusted command. `profile` null means --no-sandbox. The command gets its own session, so it has no
 // controlling terminal, and its process group and tracked descendants are killed when it ends or times out.
-function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null }) {
+// `signal` stops it early. `keepOnKill` exempts it from killAll(), but not from killAll(true): dropping a site must survive the first Ctrl-C.
+function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, signal = null, keepOnKill = false }) {
   if (profile === undefined) throw new Error("runUntrusted: profile is required"); // never fall back to no sandbox
   return new Promise((resolve) => {
     const [bin, argv] = profile === null ? [cmd, args] : [SANDBOX_EXEC, ["-p", profile, cmd, ...args]];
@@ -165,7 +168,9 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
     const strays = tracker("FRAPPE_RUNNER_ID=" + id);
     const polling = setInterval(strays.poll, 1000);
     const abort = () => { killGroup("SIGKILL"); strays.reap(); };
-    active.add(abort);
+    const running = keepOnKill ? kept : active;
+    running.add(abort);
+    if (signal) { if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true }); }
     const tail = { out: "", err: "" };
     const file = logFile ? fs.createWriteStream(logFile) : null;
     const collect = (k) => (d) => { tail[k] = (tail[k] + d).slice(-1024 * 1024); if (file) file.write(d); };
@@ -178,7 +183,8 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
     const finish = (res) => {
       clearTimeout(soft); clearTimeout(hard); clearTimeout(drain); clearInterval(polling);
       strays.reap();
-      active.delete(abort);
+      running.delete(abort);
+      if (signal) signal.removeEventListener("abort", abort);
       const done = () => resolve({ out: tail.out.trim(), err: tail.err.trim(), ...(timedOut ? { timedOut } : {}), ...res });
       if (file) file.end(done); else done();
     };

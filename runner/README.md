@@ -14,9 +14,10 @@ node frappe-runner.js watch --repo-dir ~/code/my_app --repo owner/my_app --label
 3. Runs the agent in the sandbox (default `claude -p`, acceptEdits, tool allowlist, `--max-turns`, `--budget` USD, `--timeout` s). Use `--agent-cmd` for any other agent.
 4. Commits leftovers and runs `--verify`, both in the same sandbox.
 5. Brings the run branch, and nothing else, into your repo as a git bundle. This also happens after a failed verify, so you can inspect the work without opening the clone.
-6. With `--pr` and a passing verify: pushes from your repo and opens a **draft** PR. Never merges. If any commit touches `.github/`, it stops with `needs_review` instead: the branch stays in your repo, the files are listed in the record, and nothing is pushed.
+6. With `--pilot-bench`: installs, migrates and tests the app on a new site, then drops the site (see [Throwaway site](#throwaway-site)).
+7. With `--pr`, a passing verify and a passing site test: pushes from your repo and opens a **draft** PR. Never merges. If any commit touches `.github/`, it stops with `needs_review` instead: the branch stays in your repo, the files are listed in the record, and nothing is pushed.
 
-Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `import_failed`, `push_failed`, `pr_failed`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. To retry an issue, delete its `<id>.json` and its branch. Every attempt gets its own directory; delete old ones when you no longer need them.
+Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `site_failed`, `import_failed`, `push_failed`, `pr_failed`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. To retry an issue, delete its `<id>.json` and its branch. Every attempt gets its own directory; delete old ones when you no longer need them.
 
 ## Sandbox
 Issue text is untrusted, so everything the agent or `--verify` runs is untrusted too.
@@ -29,7 +30,7 @@ Issue text is untrusted, so everything the agent or `--verify` runs is untrusted
 - **The rest of the network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read.
 - Processes that detach are killed on a best-effort basis when a command ends. One that escapes this stays sandboxed and can write only in its own run directory.
 
-A bench outside the run directory is read-only to `--verify`, so `bench run-tests` against `~/frappe-bench` fails when it writes logs or site files.
+A bench outside the run directory is read-only to `--verify`, so `bench run-tests` against `~/frappe-bench` fails when it writes logs or site files. Use `--pilot-bench` instead.
 
 ### Claude login
 Claude keeps its login in the Keychain, which the sandbox blocks. Set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. **Sandboxed agent commands can read that token**, send it elsewhere, and use it to call Claude directly, which bypasses `--budget` and `--daily-budget`. Use a token you can revoke, and an account or key with its own spending limit.
@@ -38,7 +39,42 @@ Claude keeps its login in the Keychain, which the sandbox blocks. Set `CLAUDE_CO
 
 `--no-sandbox` turns all of this off. `watch` refuses `--no-sandbox`, `--allow-keychain` and `--allow-localhost`.
 
-### After the push
+## Throwaway site
+```bash
+node frappe-runner.js run 42 --repo-dir ~/code/my_app --pilot-bench harness-main --pilot-app my_app --pr
+```
+
+`--pilot-bench` names a [Pilot](https://github.com/frappe/pilot) bench whose name starts with `harness-`; others are refused. `--pilot-app` is the app's Python package in the repository. The bench must use MariaDB on this Mac and must already have the apps yours requires (`pilot -b harness-main get-app ...`). It does not have to be running.
+
+After the branch is imported, the runner creates `run-<issue>-<random>.localhost`, installs the app from the imported commit, runs `migrate` and `run-tests --app <app>`, and always drops the site without a backup. Any failure, including a failed drop, gives `site_failed` and nothing is pushed. The result is in the record under `site`, the output in `<id>.site.log`. Ctrl-C drops the site before it exits. A site left by a crash is dropped by the next run on that bench. Runs on one bench wait for each other.
+
+### What is sandboxed
+Every site step runs under `sandbox-exec`, with the same credential denials and environment allowlist as the agent. There are two profiles, because Pilot needs the MariaDB root password and the app's code must not get it.
+
+| | Setup: `pilot new-site`, `pilot drop-site` | App: dependency install, `install-app`, `migrate`, `run-tests` |
+|---|---|---|
+| Runs code from the issue run | no | **yes** |
+| Writes | the `harness-*` bench, a scratch directory, Pilot's crontab lock file | a private copy of the bench's `env` and site, deleted afterwards |
+| Localhost | all ports, and MariaDB's socket | MariaDB's port and two Redis servers started for this run |
+| Database | Pilot's root login | the site's own user, limited to the site's database |
+| Pilot's root password, other benches, the bench's own config | readable | not readable |
+
+Also, `crontab` and `sudo` are replaced by stubs in setup, because Pilot adds an hourly backup job for every new site and tries to edit `/etc/hosts`.
+
+With `--pilot-bench`, the agent and `--verify` cannot read Pilot's root password or other benches either. They still get no localhost.
+
+### What is not
+- **The app's code runs with an open network**, like the agent. It can send out what it can read, including `--pass-env` values.
+- **MariaDB is shared with your other benches.** The app's code can log in to any account whose password it knows or guesses. If the root password is also in a file outside Pilot's directory, the agent can read it there. The code can also load the server or fill the disk.
+- Outside the sandbox the runner itself copies the bench's `env`, checks out the commit and writes config files, all before any app code runs in that directory.
+- The bench is trusted: do not install apps in it that you would not run yourself.
+
+### What does not work
+Assets are not built, and no web server, worker or scheduler runs, so UI tests and tests that wait for a background worker fail. An app's `dev` extra is not installed.
+
+If you create the bench with `pilot new`, check the ports in its `bench.toml` first. Pilot compares only `http_port` with other benches, so a stopped bench with a custom `http_port` can end up sharing its Redis ports with the new one.
+
+## After the push
 **Your existing CI still runs agent-written code.** Blocking `.github/` changes stops new workflows, not the ones you already have: they run the branch's tests, scripts and dependencies with whatever secrets they normally get. Check that workflows triggered by pushes and pull requests do not expose secrets you care about. Config of other CI systems (`.gitlab-ci.yml`, `.circleci/`) is not checked.
 
 Changes to `.claude/`, `.mcp.json` and `.vscode/tasks.json` do not block the push. They are listed in the record (`toolConfigFiles`) and the PR body, because they can run commands when someone opens the branch locally.
