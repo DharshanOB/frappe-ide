@@ -2,7 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const { sh, positiveNumber, envNames, log, slug } = require("./util");
-const { buildProfile, buildEnv, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS } = require("./sandbox");
+const { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS } = require("./sandbox");
 const { createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
 const { buildPrompt, agentKind, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
 const { runAcp } = require("./acp");
@@ -12,7 +12,7 @@ const { reserve, settle } = require("./limits");
 const { siteTarget, checkRunsDir, pilotSecrets, testOnSite } = require("./site");
 
 const REVIEW_FIRST = /^\.github(\/|$)/i; // runs in GitHub Actions as soon as it is pushed
-const TOOL_CONFIG = /(^|\/)(\.claude(\/|$)|\.mcp\.json$|\.vscode\/tasks\.json$)/i; // runs commands when opened locally
+const TOOL_CONFIG = /(^|\/)(\.claude(\/|$)|\.zed(\/|$)|\.mcp\.json$|\.vscode\/tasks\.json$)/i; // runs commands when opened locally
 
 function checkIsolation(opts) {
   if (opts["no-sandbox"]) {
@@ -47,6 +47,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
   const { timeoutMs, ...limits } = checkLimits(opts);
   const passEnv = envNames(opts, "pass-env");
   const agentEnv = envNames(opts, "agent-env");
+  checkPassable([...passEnv, ...agentEnv]);
   const agentIs = agentKind(opts);
   if (opts.comment && opts["issue-file"]) throw new Error("--comment needs an issue from GitHub, not --issue-file");
   const target = siteTarget(opts);

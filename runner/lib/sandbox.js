@@ -4,7 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { plain } = require("./util");
+const { plain, log } = require("./util");
 const { spawn, execFile, execFileSync } = require("child_process");
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -38,6 +38,23 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } 
 // Seatbelt matches resolved paths, so name both the path and what it points to.
 const withReal = (paths) => [...new Set(paths.flatMap((p) => [p, real(p)]).filter(Boolean))];
 
+// Where the links in a directory lead, also through linked directories: Seatbelt checks the target, not the link.
+function linkTargets(dir) {
+  const found = new Set();
+  const visit = (d) => {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { if (["ENOENT", "ENOTDIR"].includes(e.code)) return; throw e; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) visit(p);
+      const target = e.isSymbolicLink() ? real(p) : null;
+      if (target && !found.has(target)) { found.add(target); visit(target); }
+    }
+  };
+  visit(dir);
+  return [...found];
+}
+
 function homes(env) {
   return withReal([env.HOME, os.userInfo().homedir].filter(Boolean));
 }
@@ -65,7 +82,7 @@ function pilotRules({ denyRead, allowRead }) {
 function buildProfile({ runDir, denyRead = [], pilot = null, allowKeychain = false, allowLocalhost = false, allowWrite = [], localPorts = [], listenPort = null, unixSockets = [], denyExec = [], env = process.env }) {
   const root = fs.realpathSync(runDir);
   const hs = homes(env);
-  const reads = hs.flatMap((h) => DENIED_HOME_PATHS.map((p) => path.join(h, p))).concat(denyRead);
+  const reads = hs.flatMap((h) => DENIED_HOME_PATHS.map((p) => path.join(h, p))).concat(denyRead, hs.flatMap((h) => linkTargets(path.join(h, ".config/frappe-runner"))));
   if (allowKeychain) {
     // Claude's own login lives next to private transcripts: leave the config readable, hide the history.
     for (const h of hs) reads.push(...[".claude/projects", ".claude/history.jsonl", ".claude/paste-cache", ".claude/file-history", ".claude/uploads"].map((p) => path.join(h, p)));
@@ -114,9 +131,13 @@ const ENV_ALLOWED = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TERM|TZ|(HTTPS?|
 const AGENT_ENV_ALLOWED = /^(ANTHROPIC_BASE_URL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_\w+|CLAUDE_CODE_MAX_\w+)$/;
 const NEVER_PASS = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"];
 
+function checkPassable(names) {
+  const never = names.find((k) => NEVER_PASS.includes(k));
+  if (never) throw new Error(`${never} is never passed to sandboxed commands`);
+}
+
 function buildEnv({ runDir, base = process.env, identity = {}, claudeAuth = false, claudeConfigDir = null, passEnv = [] }) {
-  const never = passEnv.find((k) => NEVER_PASS.includes(k));
-  if (never) throw new Error(`--pass-env: ${never} is never passed to sandboxed commands`);
+  checkPassable(passEnv);
   const env = {};
   for (const [k, v] of Object.entries(base)) {
     if (ENV_ALLOWED.test(k) || passEnv.includes(k) || (claudeAuth && (CLAUDE_AUTH_VARS.includes(k) || AGENT_ENV_ALLOWED.test(k)))) env[k] = v;
@@ -166,6 +187,8 @@ function tracker(marker) {
   };
 }
 
+const MAX_LOG = 64 * 1024 * 1024;
+
 const active = new Set();
 const kept = new Set();
 const killAll = (all = false) => { for (const abort of [...active, ...(all ? kept : [])]) abort(); };
@@ -173,7 +196,7 @@ const killAll = (all = false) => { for (const abort of [...active, ...(all ? kep
 // Runs an untrusted command. `profile` null means --no-sandbox. The command gets its own session, so it has no
 // controlling terminal, and its process group and tracked descendants are killed when it ends or times out.
 // `talk(child)` gets the child to hold a conversation over its stdin and stdout. `signal` stops it early. `keepOnKill` exempts it from killAll(), but not from killAll(true): dropping a site must survive the first Ctrl-C.
-function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, signal = null, keepOnKill = false, input = null, talk = null, onSpawn = null, softSignal = "SIGTERM" }) {
+function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFile = null, maxLogBytes = MAX_LOG, signal = null, keepOnKill = false, input = null, talk = null, onSpawn = null, softSignal = "SIGTERM" }) {
   if (profile === undefined) throw new Error("runUntrusted: profile is required"); // never fall back to no sandbox
   return new Promise((resolve) => {
     const [bin, argv] = profile === null ? [cmd, args] : [SANDBOX_EXEC, ["-p", profile, cmd, ...args]];
@@ -190,7 +213,19 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
     if (signal) { if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true }); }
     const tail = { out: "", err: "" };
     const file = logFile ? fs.createWriteStream(logFile) : null;
-    const collect = (k) => (d) => { tail[k] = (tail[k] + d).slice(-1024 * 1024); if (file) file.write(d); };
+    let room = file ? maxLogBytes : -1; // below zero: log no more
+    const flow = (how) => { child.stdout[how](); child.stderr[how](); };
+    if (file) {
+      file.on("drain", () => flow("resume"));
+      file.on("error", (e) => { room = -1; log(`cannot write ${logFile}: ${e.message}`); flow("resume"); });
+    }
+    const collect = (k) => (d) => {
+      tail[k] = (tail[k] + d).slice(-1024 * 1024);
+      if (room < 0) return;
+      room -= Buffer.byteLength(d);
+      // A full buffer pauses the command until the disk has caught up.
+      if (!file.write(room >= 0 ? d : `\n[frappe-runner: log truncated at ${maxLogBytes} bytes]\n`)) flow("pause");
+    };
     child.stdout.setEncoding("utf8").on("data", collect("out"));
     child.stderr.setEncoding("utf8").on("data", collect("err"));
     if (talk) { child.stdin.on("error", () => {}); talk(child); }
@@ -225,4 +260,4 @@ async function removeUntrustedDir(dir) {
   try { fs.rmdirSync(dir); } catch (e) { throw new Error(`could not remove ${dir}: ${plain((r.err || r.error || e.message).slice(-300))}`); }
 }
 
-module.exports = { buildProfile, buildEnv, assertAvailable, runUntrusted, removeUntrustedDir, killAll, CLAUDE_AUTH_VARS };
+module.exports = { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, removeUntrustedDir, killAll, CLAUDE_AUTH_VARS };

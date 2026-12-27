@@ -17,7 +17,7 @@ node frappe-runner.js watch --repo-dir ~/code/my_app --repo owner/my_app --label
 6. With `--pilot-bench`: installs, migrates and tests the app on a new site, then drops the site (see [Throwaway site](#throwaway-site)).
 7. With `--pr`, a passing verify and a passing site test: pushes from your repo and opens a **draft** PR. Never merges. If any commit touches `.github/`, it stops with `needs_review` instead: the branch stays in your repo, the files are listed in the record, and nothing is pushed.
 
-Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `site_failed`, `import_failed`, `push_failed`, `pr_failed`, `interrupted`, `error`. Each run leaves `<id>.json`, `.log` and `.prompt.md` in the runs dir. Every attempt gets its own directory.
+Statuses: `ready`, `needs_review`, `pr_opened`, `no_changes`, `agent_failed`, `verify_failed`, `site_failed`, `import_failed`, `push_failed`, `pr_failed`, `interrupted`, `error`. Each run leaves `<id>.json`, `.log` (the agent's output, at most 64 MB) and `.prompt.md` in the runs dir. Every attempt gets its own directory.
 
 ## Managing runs
 ```bash
@@ -54,7 +54,7 @@ Issue text is untrusted, so everything the agent or `--verify` runs is untrusted
 - **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data, Homebrew's MariaDB, PostgreSQL and Redis data files and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
 - **Commands** `gh`, `security`, `git-credential-osxkeychain`, `launchctl`, `open` and `osascript` cannot run. Unix sockets, Apple events and most Mach services are blocked.
 - **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others for every sandboxed command: the agent, `--verify` and the app's site steps, for example `DATABASE_URL`. `--agent-env NAME,NAME` adds them for the agent only; use it for API keys and tokens. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
-- **`--env-file`** names a file with `NAME=value` lines for the runner itself, for example `CLAUDE_CODE_OAUTH_TOKEN`. It must have mode 600. Keep it at `~/.config/frappe-runner.env` or in `~/.config/frappe-runner/`: no run can read those. **A file anywhere else is hidden only from runs started with that `--env-file`**; every other run can read it. Its values reach sandboxed code only by the rules above.
+- **`--env-file`** names a file with `NAME=value` lines for the runner itself, for example `CLAUDE_CODE_OAUTH_TOKEN`. It must have mode 600. Keep it at `~/.config/frappe-runner.env` or in `~/.config/frappe-runner/`: no run can read those, or files they link to. **A file anywhere else is hidden only from runs started with that `--env-file`**; every other run can read it. Its values reach sandboxed code only by the rules above.
 - **Localhost** is blocked, so tests that need MariaDB, Redis or a local web server fail. `--allow-localhost` opens every local service, including those of your other benches.
 - **Listening** on a port is blocked too, so a leftover process cannot pose as a local service. `--allow-localhost` allows it.
 - **The rest of the network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read.
@@ -115,7 +115,7 @@ If you create the bench with `pilot new`, check the ports in its `bench.toml` fi
 ## After the push
 **Your existing CI still runs agent-written code.** Blocking `.github/` changes stops new workflows, not the ones you already have: they run the branch's tests, scripts and dependencies with whatever secrets they normally get. Check that workflows triggered by pushes and pull requests do not expose secrets you care about. Config of other CI systems (`.gitlab-ci.yml`, `.circleci/`) is not checked.
 
-Changes to `.claude/`, `.mcp.json` and `.vscode/tasks.json` do not block the push. They are listed in the record (`toolConfigFiles`) and the PR body, because they can run commands when someone opens the branch locally.
+Changes to `.claude/`, `.zed/`, `.mcp.json` and `.vscode/tasks.json` do not block the push. They are listed in the record (`toolConfigFiles`) and the PR body, because they can run commands when someone opens the branch locally.
 
 ## Who can start a run
 `watch` runs an issue only if the label (default `ai-run`) was last added by a trusted user: `--trusted user1,user2`, or by default the signed-in `gh` user and the repo owner. The issue text and comments can still be written or edited by anyone, also after the label was added.

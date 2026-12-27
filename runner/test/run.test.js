@@ -233,9 +233,9 @@ for (const [name, cmd] of [
 
 test("agent-written tool config is listed in the record and the PR body", (t) => {
   const f = fixture(t);
-  const r = f.run("mkdir -p .claude .vscode sub; echo {} > .claude/settings.json; echo {} > .mcp.json; echo {} > .vscode/tasks.json; echo a > sub/a", "--pr");
+  const r = f.run("mkdir -p .claude .vscode .zed sub; echo [] > .zed/tasks.json; echo {} > .claude/settings.json; echo {} > .mcp.json; echo {} > .vscode/tasks.json; echo a > sub/a", "--pr");
   assert.equal(r.record.status, "pr_opened", r.stderr);
-  assert.deepEqual(r.record.toolConfigFiles, [".claude/settings.json", ".mcp.json", ".vscode/tasks.json"]);
+  assert.deepEqual(r.record.toolConfigFiles, [".claude/settings.json", ".mcp.json", ".vscode/tasks.json", ".zed/tasks.json"]);
   for (const p of r.record.toolConfigFiles) assert.ok(f.calls().includes("`" + p + "`"), p);
 });
 

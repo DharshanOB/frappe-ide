@@ -163,6 +163,10 @@ test("a retry that cannot start leaves the earlier run alone", (t) => {
   const same = () => { assert.equal(fs.readFileSync(recordFile(f), "utf8"), before); assert.equal(git(f.src, "rev-parse", BRANCH), sha); };
   assert.match(again(f, COMMIT, "--daily-runs", "1").stderr, /daily run limit/);
   same();
+  for (const flag of ["--agent-env", "--pass-env"]) {
+    assert.match(again(f, COMMIT, flag, "GH_TOKEN").stderr, /GH_TOKEN is never passed/);
+    same();
+  }
   assert.match(again(f, COMMIT, "--pr").stderr, /still on origin/);
   same();
   git(f.src, "checkout", "-q", BRANCH);

@@ -121,11 +121,18 @@ test("the usual places for an env file are closed to every run, also without --e
   const f = setup(t);
   const places = [".config/frappe-runner.env", ".config/frappe-runner/my_app.env"].map((p) => path.join(f.home, p));
   for (const p of places) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, "A=file-token-value\n", { mode: 0o600 }); }
+  // Links in the directory are followed too, also through a linked directory.
+  const linked = path.join(f.root, "elsewhere");
+  fs.mkdirSync(linked);
+  for (const n of ["one", "two"]) { fs.writeFileSync(path.join(f.root, n), "A=file-token-value\n", { mode: 0o600 }); places.push(path.join(f.root, n)); }
+  fs.symlinkSync(path.join(f.root, "one"), path.join(f.home, ".config/frappe-runner/one.env"));
+  fs.symlinkSync(linked, path.join(f.home, ".config/frappe-runner/dir"));
+  fs.symlinkSync(path.join(f.root, "two"), path.join(linked, "two.env"));
   const probe = places.map((p) => `cat '${p}'`).join("; ") + "; true";
   const r = f.run(`${probe}; echo a > a`, "--verify", probe);
   assert.equal(r.record && r.record.status, "ready", r.stderr);
   for (const out of [f.log(), r.record.verify.output]) {
-    assert.equal(out.match(/Operation not permitted/g).length, 2);
+    assert.equal(out.match(/Operation not permitted/g).length, 4);
     assert.doesNotMatch(out, /file-token-value/);
   }
 });
