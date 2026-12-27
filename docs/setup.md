@@ -27,6 +27,17 @@ Agents may change only benches named `harness-*`. To allow your own development 
 More: [extension/README.md](../extension/README.md), [pilot-integration.md](pilot-integration.md).
 
 ## 2. Benchpress
+Create the settings **before the first start**, so that no usage data goes to Zed Industries. Telemetry is on by default. In `~/.config/benchpress/settings.json`:
+
+```json
+{
+  "telemetry": { "diagnostics": false, "metrics": false },
+  "github_issues_panel": { "runner": "/absolute/path/to/frappe-ide/runner/frappe-runner.js" }
+}
+```
+
+The `runner` line is for the panel's "Run with agent". Then build and start the app:
+
 ```sh
 cd frappe-ide
 scripts/bundle-mac.sh
@@ -37,16 +48,7 @@ open ../Frappe-AI-IDE/target/Benchpress.app
 - It is a debug build, so it is slower than Zed. It is not signed with an identity. It runs on the Mac that built it, and only from inside the fork's folder.
 - It can run next to the official Zed. It has its own settings, so install the extension and sign in to agents again. [branding.md](branding.md) lists what is separate and what is shared.
 
-Open its settings file (`~/.config/benchpress/settings.json`) and add:
-
-```json
-{
-  "telemetry": { "diagnostics": false, "metrics": false },
-  "github_issues_panel": { "runner": "/absolute/path/to/frappe-ide/runner/frappe-runner.js" }
-}
-```
-
-The first line stops usage data going to Zed Industries. The second is for the panel's "Run with agent". Open the panel with `github issues panel: toggle focus`.
+Open the panel with `github issues panel: toggle focus`.
 
 ## 3. The runner
 The runner clones your repository, runs an agent on one issue and brings back a branch. It can open a draft pull request; it never merges.
@@ -67,6 +69,7 @@ Issue text is untrusted, and so is everything the agent runs. The macOS sandbox 
 - **The network is open**, so it can send out whatever it can read.
 - **It can read the Claude token** and use it outside the runner's budget. `--budget` and `--daily-budget` do not limit that.
 - **Your CI runs its code** once a branch is pushed, with the secrets your workflows normally get. The runner holds back changes to `.github/` only.
+- **Opening a run's branch can run commands on your Mac, outside the sandbox.** Changes to `.claude/`, `.mcp.json` and `.vscode/tasks.json` do not block the push; they are only listed in the run record and the pull request. Changes to `.zed/` (tasks, language and MCP servers) are not even listed. Read the diff on GitHub or with `git diff` before you check the branch out, open it in an editor or start an agent in it, and do not trust the folder in Zed until you have.
 - **Anyone who can write or comment on an issue can influence the run**, also after a trusted person added the label.
 - With `--pilot-bench`, the app's code reaches the **MariaDB server that your other benches use**. It gets its own site's database user, but can try other logins, load the server or fill the disk.
 - `--allow-keychain`, `--allow-localhost` and `--no-sandbox` remove protections. Use them only for issues you wrote yourself.
@@ -80,7 +83,7 @@ Keep tokens for the background service in `~/.config/frappe-runner.env` with mod
 scripts/sync-upstream.sh
 ```
 
-It fast-forwards the fork's `main` to Zed's and merges it into `dev`, in whichever folder has `dev` checked out. It stops if there are uncommitted changes, leaves conflicts for you to resolve, and never pushes. The fork needs the remote once:
+It fast-forwards the fork's `main` to Zed's and merges it into `dev`, in whichever folder has `dev` checked out. It stops if there are uncommitted changes or if an ignored or untracked file of yours is in the way, leaves conflicts for you to resolve, and never pushes. The fork needs the remote once:
 
 ```sh
 git -C ../Frappe-AI-IDE remote add upstream https://github.com/zed-industries/zed.git

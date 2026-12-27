@@ -48,7 +48,7 @@ version=$(manifest package version)
 if [ -n "$build" ]; then
   mkdir -p "$CARGO_TARGET_DIR"
   free=$(df -k "$CARGO_TARGET_DIR" | awk 'END { print int($4 / 1048576) }')
-  [ "$free" -ge "${BENCHPRESS_MIN_FREE_GB:-15}" ] || fail "only $free GB free; a first build needs about 40 GB"
+  [ "$free" -ge "${BENCHPRESS_MIN_FREE_GB:-15}" ] || fail "only $free GB free; a first build needs about 50 GB"
   (
     cd "$fork"
     cargo build --locked -p zed --bin benchpress
