@@ -1,12 +1,15 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("fs");
 const path = require("path");
 const { fixture, git } = require("./helpers");
 const { permits } = require("../lib/acp");
 const { DEFAULT_TOOLS } = require("../lib/agent");
 
 const AGENT = path.join(__dirname, "fake-acp-agent.js");
+const pidOf = (f) => Number(/^pid=(\d+)$/m.exec(f.log())[1]);
+const assertDead = (f) => assert.throws(() => process.kill(pidOf(f), 0), /ESRCH/, "the agent is still running");
 function acp(t, mode, ...args) {
   const f = fixture(t);
   f.env.ANTHROPIC_API_KEY = "leak-anthropic";
@@ -21,12 +24,12 @@ test("an ACP agent works in the sandbox and gets its permission answers from the
   assert.equal(git(f.src, "log", "-1", "--format=%s", "issue-7-add-thing"), "acp work");
   const log = f.log();
   for (const line of ['mode="default"', 'prompt=true', 'told=true', 'cwd=true', 'caps={"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}',
-    'edit="yes"', 'commit="yes"', 'early="yes"', 'curl="no"', 'onlyAlways="cancelled"', 'env=[null,null]']) assert.ok(log.includes(line), line + "\n" + log);
+    'edit="yes"', 'commit="yes"', 'early="yes"', 'curl="no"', 'onlyAlways="cancelled"', 'badCall="no"', 'badOption="cancelled"', 'longCommand="no"', 'env=[null,null]']) assert.ok(log.includes(line), line + "\n" + log);
   assert.match(log, /^fs=.*-32601/m);
   assert.match(log, /^terminal=.*-32601/m);
   assert.match(log, /^ssh=.*Operation not permitted/m);
   assert.doesNotMatch(log, /SSHKEY|leak-/);
-  assert.deepEqual(f.r.record.agent.permissions, { allowed: 3, denied: 2 });
+  assert.deepEqual(f.r.record.agent.permissions, { allowed: 3, denied: 5 });
   assert.equal(f.r.record.costUsd, null, "an agent's own cost report is not trusted");
 });
 
@@ -36,15 +39,27 @@ test("--tools replaces the allowlist", (t) => {
   assert.match(f.log(), /edit="no"[^]*commit="no"[^]*curl="yes"/);
 });
 
-test("--pass-env is the only way for an ACP agent to get a key", (t) => {
-  assert.match(acp(t, "work", "--pass-env", "ANTHROPIC_API_KEY").log(), /env=\[null,"leak-anthropic"\]/);
+test("--agent-env gives a key to the agent only", (t) => {
+  const f = acp(t, "work", "--agent-env", "ANTHROPIC_API_KEY", "--verify", 'echo "[$ANTHROPIC_API_KEY]"');
+  assert.match(f.log(), /env=\[null,"leak-anthropic"\]/);
+  assert.match(f.r.record.verify.output, /\[\]/);
+  assert.match(acp(t, "work", "--agent-env", "GH_TOKEN").r.stderr, /GH_TOKEN is never passed/);
 });
 
-for (const [mode, error] of [["exit", /exited/], ["refuse", /refusal/], ["error", /SECRET-FROM-AGENT/], ["v9", /protocol version/], ["flood", /too long/]]) {
+test("large tool calls are not kept in memory", (t) => {
+  const f = fixture(t);
+  f.env.NODE_OPTIONS = "--max-old-space-size=100";
+  const r = f.cli("run", "7", "--issue-file", f.issue(7), "--agent", "acp", "--acp-cmd", `'${process.execPath}' '${AGENT}' hoard`);
+  assert.equal(r.record && r.record.status, "no_changes", r.stderr.slice(-1000));
+});
+
+for (const [mode, error] of [["exit", /exited/], ["refuse", /refusal/], ["error", /SECRET-FROM-AGENT/], ["v9", /protocol version/], ["flood", /too long/],
+  ["badmessage", /session\/prompt failed/], ["deepid", /malformed/], ["badsession", /malformed/], ["backlog", /does not read/]]) {
   test(`an ACP agent that ends with "${mode}" fails the run`, (t) => {
     const f = acp(t, mode, "--pr");
     assert.equal(f.r.record && f.r.record.status, "agent_failed", f.r.stderr);
     assert.match(f.r.record.agent.error, error);
+    assertDead(f);
     assert.equal(git(f.remote, "for-each-ref"), "");
   });
 }
@@ -54,6 +69,21 @@ test("an ACP agent that never answers is stopped by --timeout, one that never ex
   assert.equal(a.r.record.status, "agent_failed", a.r.stderr);
   assert.equal(a.r.record.agent.timedOut, true);
   assert.equal(acp(t, "linger").r.record.status, "ready");
+});
+
+test("a crash of the runner kills the agent and marks the run as interrupted", (t) => {
+  for (const crash of ["throw new Error('boom')", "Promise.reject(new Error('boom'))"]) {
+    const f = fixture(t);
+    const preload = path.join(f.root, "crash.js");
+    fs.writeFileSync(preload, `const t = setInterval(() => { let s = ""; try { s = require("fs").readFileSync("${f.runs}/src-issue-7.log", "utf8"); } catch {} if (s.includes("prompt=")) { clearInterval(t); ${crash}; } }, 50); t.unref();`);
+    f.env.NODE_OPTIONS = `--require ${preload}`;
+    const r = f.cli("run", "7", "--issue-file", f.issue(7), "--agent", "acp", "--acp-cmd", `'${process.execPath}' '${AGENT}' silent`);
+    t.after(() => { try { process.kill(pidOf(f), "SIGKILL"); } catch { /* gone */ } });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /boom/);
+    assertDead(f);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.runs, "src-issue-7.json"), "utf8")).status, "interrupted");
+  }
 });
 
 test("agent flags that do not fit together are refused before anything runs", (t) => {

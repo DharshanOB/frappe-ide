@@ -33,9 +33,13 @@ function positiveNumber(opts, key, fallback) {
   return n;
 }
 
-const passEnvOf = (opts) => (opts["pass-env"] ? String(opts["pass-env"]).split(",").map((s) => s.trim()).filter(Boolean) : []);
+// --pass-env reaches every sandboxed command, --agent-env only the agent.
+const envNames = (opts, flag) => (opts[flag] ? String(opts[flag]).split(",").map((s) => s.trim()).filter(Boolean) : []);
+
+// For the terminal: text from issues, agents and file names without control characters.
+const plain = (s) => String(s === undefined || s === null ? "" : s).replace(/[\p{C}\s]+/gu, " ").trim();
 
 const log = (...a) => console.error("[runner]", ...a);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
 
-module.exports = { parseArgs, sh, positiveNumber, passEnvOf, log, slug };
+module.exports = { parseArgs, sh, positiveNumber, envNames, plain, log, slug };

@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { plain } = require("./util");
 const { spawn, execFile, execFileSync } = require("child_process");
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -13,6 +14,7 @@ const CLAUDE_AUTH_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHR
 const DENIED_HOME_PATHS = [
   ".ssh", ".config/gh", ".netrc", ".git-credentials", ".aws",
   ".gitconfig", ".config/git/config", ".config/git/credentials", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".npmrc", ".pypirc",
+  ".config/frappe-runner", ".config/frappe-runner.env", // --env-file: closed to every run, not only to those that use it
   ".pgpass", ".my.cnf", ".vault-token", ".terraform.d",
   ".cargo/credentials", ".cargo/credentials.toml", ".zsh_history", ".bash_history",
   "Library/Cookies", "Library/Safari", "Library/Mail", "Library/Messages",
@@ -215,10 +217,12 @@ function runUntrusted(cmd, args, { profile, cwd, env, timeoutMs = 1800000, logFi
 }
 
 // Deletes a directory untrusted code could write to. It is emptied inside a sandbox that can write nowhere else, so links
-// swapped in by a surviving process cannot redirect the deletion.
+// swapped in by a surviving process cannot redirect the deletion. Locks, access lists and modes go first; two rounds,
+// because each can hide the other inside a directory.
+const EMPTY = `for i in 1 2; do chflags -R nouchg,nouappnd "$1"; chmod -RN "$1"; chmod -R u+rwX "$1"; done 2>/dev/null; exec find "$1" -mindepth 1 -delete`;
 async function removeUntrustedDir(dir) {
-  const r = await runUntrusted("find", [dir, "-mindepth", "1", "-delete"], { profile: buildProfile({ runDir: dir }), cwd: path.dirname(dir), env: buildEnv({ runDir: dir }), timeoutMs: 300000, keepOnKill: true });
-  try { fs.rmdirSync(dir); } catch (e) { throw new Error(`could not remove ${dir}: ${(r.err || r.error || e.message).slice(-300)}`); }
+  const r = await runUntrusted("sh", ["-c", EMPTY, "sh", dir], { profile: buildProfile({ runDir: dir }), cwd: path.dirname(dir), env: buildEnv({ runDir: dir }), timeoutMs: 300000, keepOnKill: true });
+  try { fs.rmdirSync(dir); } catch (e) { throw new Error(`could not remove ${dir}: ${plain((r.err || r.error || e.message).slice(-300))}`); }
 }
 
 module.exports = { buildProfile, buildEnv, assertAvailable, runUntrusted, removeUntrustedDir, killAll, CLAUDE_AUTH_VARS };

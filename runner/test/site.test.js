@@ -385,13 +385,16 @@ test("checking out the run's commit does not run the user's git filters", (t) =>
 
 test("the setup directory goes even if the app's copy cannot be deleted", (t) => {
   const f = pilotFixture(t);
-  const r = f.site(hook("run-tests", "mkdir stuck; touch stuck/x; chmod 555 stuck"));
+  assert.equal(f.site(hook("run-tests", "mkdir stuck; touch stuck/x; chmod 555 stuck")).record.status, "ready");
+  assert.deepEqual(f.leftovers(), [], "a read-only directory is no obstacle");
+
+  const g = pilotFixture(t);
+  fs.writeFileSync(path.join(g.bin, "find"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const r = g.site(COMMIT);
   assert.equal(r.record.status, "ready", r.stderr);
-  const [top] = fs.readdirSync(f.runs).filter((n) => n.includes("-site-"));
-  const left = fs.readdirSync(path.join(f.runs, top));
-  fs.chmodSync(path.join(f.runs, top, "app/bench/sites/stuck"), 0o755); // or the fixture cannot be removed
+  const [top] = fs.readdirSync(g.runs).filter((n) => n.includes("-site-"));
   assert.match(r.stderr, /could not remove/);
-  assert.deepEqual(left, ["app"]);
+  assert.deepEqual(fs.readdirSync(path.join(g.runs, top)), ["app"]);
 });
 
 test("a leftover site that cannot be dropped stops the run with the command to use", (t) => {

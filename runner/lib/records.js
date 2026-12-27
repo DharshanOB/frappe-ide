@@ -5,7 +5,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { sh } = require("./util");
+const { sh, plain } = require("./util");
 const { removeUntrustedDir } = require("./sandbox");
 const { deleteBranch } = require("./workspace");
 
@@ -33,8 +33,6 @@ function isRunning(record) {
   return path.basename(sh("/bin/ps", ["-o", "comm=", "-p", String(record.pid)]).out) === path.basename(process.execPath);
 }
 
-const plain = (s) => String(s === undefined || s === null ? "" : s).replace(/[\p{C}\s]+/gu, " ").trim(); // titles are other people's text
-
 function listRuns(opts) {
   const rows = runNumbers(opts).map((n) => {
     const r = readRecord(opts, n);
@@ -55,7 +53,8 @@ function planClean(n, opts) {
   if (!fs.existsSync(at)) throw new Error(`no run of issue #${n} in ${runsDirOf(opts)}`);
   const record = readRecord(opts, n);
   if (!record) throw new Error(`cannot read ${at}`);
-  if (record.repoDir !== undefined && record.repoDir !== repoDir) throw new Error(`${at} belongs to another repository: ${plain(record.repoDir)}`);
+  if (typeof record.repoDir !== "string") throw new Error(`${at} does not say which repository it belongs to; remove its files by hand`);
+  if (record.repoDir !== repoDir) throw new Error(`${at} belongs to another repository: ${plain(record.repoDir)}`);
   if (isRunning(record)) throw new Error(`the run of issue #${n} is still running (process ${record.pid})`);
 
   const runsDir = fs.realpathSync(runsDirOf(opts));

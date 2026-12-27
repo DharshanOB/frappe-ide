@@ -5,7 +5,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { sh, slug, passEnvOf } = require("./util");
+const { sh, slug, envNames } = require("./util");
 const { buildEnv, CLAUDE_AUTH_VARS } = require("./sandbox");
 const { agentKind } = require("./agent");
 const { readEnvFile } = require("./envfile");
@@ -13,7 +13,7 @@ const { runsDirOf } = require("./records");
 const { checkWatch } = require("./watch");
 
 const VALUE_FLAGS = ["repo", "base", "label", "trusted", "interval", "verify", "agent", "acp-cmd", "agent-cmd", "tools", "model", "max-turns",
-  "budget", "timeout", "daily-runs", "daily-budget", "pass-env", "pilot-bench", "pilot-app"];
+  "budget", "timeout", "daily-runs", "daily-budget", "pass-env", "agent-env", "pilot-bench", "pilot-app"];
 const PATH_FLAGS = ["repo-dir", "runs-dir", "env-file"];
 const BOOLEAN_FLAGS = ["pr", "comment"];
 
@@ -46,10 +46,10 @@ function buildPlist(opts) {
   if (!sh("git", ["rev-parse", "--git-dir"], { cwd: repoDir }).ok) throw new Error("--repo-dir is not a git repo: " + repoDir);
 
   const fileEnv = opts["env-file"] ? readEnvFile(opts["env-file"]) : {};
-  const passEnv = passEnvOf(opts);
+  const passEnv = ["pass-env", "agent-env"].flatMap((flag) => envNames(opts, flag));
   buildEnv({ runDir: repoDir, passEnv }); // refuses names that are never passed
   const missing = passEnv.find((k) => !(k in fileEnv));
-  if (missing) throw new Error(`--pass-env ${missing}: launchd does not have your shell's variables; put it in the --env-file`);
+  if (missing) throw new Error(`--pass-env/--agent-env ${missing}: launchd does not have your shell's variables; put it in the --env-file`);
   if (agentKind(opts) === "claude" && !CLAUDE_AUTH_VARS.some((k) => fileEnv[k])) {
     throw new Error("the service cannot use Claude's Keychain login: run `claude setup-token`, put CLAUDE_CODE_OAUTH_TOKEN=... in a file only you can read, and pass it with --env-file");
   }
@@ -60,7 +60,7 @@ function buildPlist(opts) {
   for (const k of VALUE_FLAGS) if (opts[k] !== undefined) args.push("--" + k, opts[k]);
   for (const k of BOOLEAN_FLAGS) if (opts[k]) args.push("--" + k);
   const searchPath = process.env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin";
-  if (hasSecret([...args, searchPath].join("\n"), fileEnv)) throw new Error("the options contain what looks like a token or password, and the plist must not. Put it in the --env-file; name it in --pass-env if a sandboxed command needs it.");
+  if (hasSecret([...args, searchPath].join("\n"), fileEnv)) throw new Error("the options contain what looks like a token or password, and the plist must not. Put it in the --env-file; name it in --agent-env or --pass-env if a sandboxed command needs it.");
 
   const label = labelOf(repoDir);
   const logFile = path.join(runsDir, "service.log");

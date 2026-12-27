@@ -89,10 +89,30 @@ test("clean never follows a record or a link out of the runs directory", (t) => 
   assert.match(f.cli("clean", "7").stderr, /refusing/);
   edit(f, { branch: BRANCH, repoDir: "/elsewhere/src" });
   assert.match(f.cli("clean", "7").stderr, /another repository/);
+  edit(f, { repoDir: undefined });
+  assert.match(f.cli("clean", "7").stderr, /which repository/);
   edit(f, { repoDir: f.src });
   assert.equal(f.cli("clean", "7").status, 0);
   for (const d of [victim, outside]) assert.ok(fs.existsSync(path.join(d, "repo")), d);
   assert.ok(branches(f).includes("main"));
+});
+
+test("clean removes read-only, locked and unreadable files, and prints failures without control characters", (t) => {
+  const f = fixture(t);
+  const r = f.run("mkdir -p ../ro/in ../no/in; touch ../ro/in/a ../no/in/a ../locked; chmod 500 ../ro/in; chflags uchg ../locked ../no/in/a; chmod 0 ../no/in; chmod +a 'everyone deny delete' ../ro; true");
+  assert.equal(r.record.status, "no_changes", r.stderr);
+  const c = f.cli("clean", "7");
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(fs.existsSync(path.dirname(r.record.worktree)), false);
+
+  const g = fixture(t);
+  g.run("printf x > \"$(printf '../a\\033[31m')\"");
+  fs.writeFileSync(path.join(g.bin, "find"), "#!/bin/sh\nprintf 'find: a\\033[31m: no\\n' >&2\nexit 1\n", { mode: 0o755 });
+  const bad = g.cli("clean", "7");
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /could not remove.*find: a/);
+  assert.ok(!bad.stderr.includes("\u001b"));
+  assert.ok(fs.existsSync(recordFile(g)));
 });
 
 test("only whole issue numbers are accepted", (t) => {

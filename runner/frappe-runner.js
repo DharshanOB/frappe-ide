@@ -26,7 +26,7 @@ const USAGE = `usage:
 agent:   [--agent claude|acp] [--acp-cmd cmd] [--agent-cmd cmd] [--model m] [--max-turns 40] [--tools Read,Bash(git status:*)]
 site:    [--pilot-bench harness-<x> --pilot-app <app>]   (install, migrate and test on a throwaway site)
 limits:  [--budget 5] [--timeout 1800] [--daily-runs 10] [--daily-budget 25]
-sandbox: [--env-file path] [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;
+sandbox: [--env-file path] [--agent-env NAME,NAME] [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;
 
 // Sandboxed commands have their own session, so Ctrl-C does not reach them by itself. The first signal still waits for
 // a throwaway site to be dropped; a second one does not.
@@ -40,6 +40,19 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) 
     if (site) { console.error("[runner] dropping the throwaway site; press Ctrl-C again to skip"); await site; }
     interruptRun();
     process.exit(code);
+  });
+}
+
+// A bug must not leave a sandboxed agent running with nobody to stop it.
+for (const event of ["uncaughtException", "unhandledRejection"]) {
+  process.on(event, (e) => {
+    try {
+      const site = stopSites();
+      killAll(true);
+      console.error("error: " + ((e && e.stack) || e));
+      if (site) console.error("[runner] the site was not dropped. " + STALE_ACCOUNTS);
+      interruptRun();
+    } finally { process.exit(1); }
   });
 }
 

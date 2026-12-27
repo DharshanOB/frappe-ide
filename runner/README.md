@@ -36,10 +36,10 @@ node frappe-runner.js retry 42 --repo-dir ~/code/my_app --pr    # options are no
 
 ## Agents
 ```bash
-node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent acp --acp-cmd "claude-agent-acp" --pass-env CLAUDE_CODE_OAUTH_TOKEN
+node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent acp --acp-cmd "claude-agent-acp" --agent-env CLAUDE_CODE_OAUTH_TOKEN
 ```
 
-`--agent acp` talks to any [Agent Client Protocol](https://agentclientprotocol.com) agent over stdin and stdout. It runs in the same sandbox with the same environment as `--agent-cmd`, so it gets a key or token only through `--pass-env`.
+`--agent acp` talks to any [Agent Client Protocol](https://agentclientprotocol.com) agent over stdin and stdout. It runs in the same sandbox with the same environment as `--agent-cmd`, so it gets a key or token only if you name it. Use `--agent-env`: `--pass-env` would also hand it to `--verify` and the site steps.
 
 - The runner offers the agent no file access and no terminal. The agent does everything itself, inside the sandbox.
 - Permission requests are answered from `--tools` (default: the list for Claude), one at a time, never "always". Rules can be `Read`, `Edit`, `Write`, `Glob`, `Grep`, `WebFetch`, `Bash`, `Bash(prefix:*)` or `Bash(exact command)`; other rules allow nothing. Every command in a shell line must match, and redirections, substitutions and heredocs are refused unless `Bash` itself is listed.
@@ -53,8 +53,8 @@ Issue text is untrusted, so everything the agent or `--verify` runs is untrusted
 - **Writes** work only in the run directory. `TMPDIR` points inside it. `/tmp` and the shared macOS temp dir are not writable; plain `mktemp` ignores `TMPDIR` on macOS, so use `mktemp "$TMPDIR/x.XXXX"`.
 - **Reads** of `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.aws`, the Keychain, `~/.claude`, browser data, Homebrew's MariaDB, PostgreSQL and Redis data files and other credential stores are denied (list: `lib/sandbox.js`). **Other files you can read, it can read.**
 - **Commands** `gh`, `security`, `git-credential-osxkeychain`, `launchctl`, `open` and `osascript` cannot run. Unix sockets, Apple events and most Mach services are blocked.
-- **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others, for example `DATABASE_URL` for `--verify` or an API key for `--agent-cmd`. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
-- **`--env-file`** names a file with `NAME=value` lines for the runner itself, for example `CLAUDE_CODE_OAUTH_TOKEN`. It must have mode 600. Sandboxed code cannot read the file, and gets its values only by the rules above.
+- **Environment** is an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, proxy and CA variables. `--pass-env NAME,NAME` adds others for every sandboxed command: the agent, `--verify` and the app's site steps, for example `DATABASE_URL`. `--agent-env NAME,NAME` adds them for the agent only; use it for API keys and tokens. `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` are never passed. Only the default Claude agent gets Claude's own variables.
+- **`--env-file`** names a file with `NAME=value` lines for the runner itself, for example `CLAUDE_CODE_OAUTH_TOKEN`. It must have mode 600. Keep it at `~/.config/frappe-runner.env` or in `~/.config/frappe-runner/`: no run can read those. **A file anywhere else is hidden only from runs started with that `--env-file`**; every other run can read it. Its values reach sandboxed code only by the rules above.
 - **Localhost** is blocked, so tests that need MariaDB, Redis or a local web server fail. `--allow-localhost` opens every local service, including those of your other benches.
 - **Listening** on a port is blocked too, so a leftover process cannot pose as a local service. `--allow-localhost` allows it.
 - **The rest of the network is open**, because the agent needs its API. Sandboxed code can send out whatever it can read.

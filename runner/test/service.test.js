@@ -63,7 +63,7 @@ test("install refuses what watch would refuse, and flags it does not know", (t) 
   for (const [args, message] of [
     [["--no-sandbox"], /refuses --no-sandbox/], [["--allow-keychain"], /refuses --allow-keychain/], [["--allow-localhost"], /refuses --allow-localhost/],
     [["--once"], /--once/], [["--trustd", "a"], /--trustd/], [["--trusted"], /--trusted/], [["--budget", "x"], /--budget/], [["--issue-file", "x"], /--issue-file/],
-    [["--agent", "acp"], /--acp-cmd/], [["--pass-env", "GH_TOKEN"], /GH_TOKEN/], [["--pass-env", "NOT_THERE"], /NOT_THERE/],
+    [["--agent", "acp"], /--acp-cmd/], [["--pass-env", "GH_TOKEN"], /GH_TOKEN/], [["--pass-env", "NOT_THERE"], /NOT_THERE/], [["--agent-env", "NOT_THERE"], /NOT_THERE/],
   ]) {
     const r = f.service("install", "--print", "--env-file", f.envFile, ...args);
     assert.equal(r.status, 1, args.join(" "));
@@ -115,4 +115,17 @@ test("--env-file gives values to the runner, not to the sandbox, and must be pri
   const bad = f.cli("watch", "--once", "--env-file", f.envFile);
   assert.match(bad.stderr, /line 1/);
   assert.doesNotMatch(bad.stderr, /file-token-value/);
+});
+
+test("the usual places for an env file are closed to every run, also without --env-file", (t) => {
+  const f = setup(t);
+  const places = [".config/frappe-runner.env", ".config/frappe-runner/my_app.env"].map((p) => path.join(f.home, p));
+  for (const p of places) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, "A=file-token-value\n", { mode: 0o600 }); }
+  const probe = places.map((p) => `cat '${p}'`).join("; ") + "; true";
+  const r = f.run(`${probe}; echo a > a`, "--verify", probe);
+  assert.equal(r.record && r.record.status, "ready", r.stderr);
+  for (const out of [f.log(), r.record.verify.output]) {
+    assert.equal(out.match(/Operation not permitted/g).length, 2);
+    assert.doesNotMatch(out, /file-token-value/);
+  }
 });

@@ -1,7 +1,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { sh, positiveNumber, passEnvOf, log, slug } = require("./util");
+const { sh, positiveNumber, envNames, log, slug } = require("./util");
 const { buildProfile, buildEnv, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS } = require("./sandbox");
 const { createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
 const { buildPrompt, agentKind, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
@@ -45,7 +45,8 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
   const common = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: repoDir });
   if (!common.ok) throw new Error("--repo-dir is not a git repo: " + repoDir);
   const { timeoutMs, ...limits } = checkLimits(opts);
-  const passEnv = passEnvOf(opts);
+  const passEnv = envNames(opts, "pass-env");
+  const agentEnv = envNames(opts, "agent-env");
   const agentIs = agentKind(opts);
   if (opts.comment && opts["issue-file"]) throw new Error("--comment needs an issue from GitHub, not --issue-file");
   const target = siteTarget(opts);
@@ -108,8 +109,8 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
       pilot: target ? pilotSecrets(target) : null,
     });
     const identity = { name: sh("git", ["config", "user.name"], { cwd: repoDir }).out, email: sh("git", ["config", "user.email"], { cwd: repoDir }).out };
-    const envFor = (claudeAuth) => ({
-      ...buildEnv({ runDir, identity, claudeAuth, passEnv, claudeConfigDir: useKeychain ? null : path.join(runDir, "claude") }),
+    const envFor = (claudeAuth, names = passEnv) => ({
+      ...buildEnv({ runDir, identity, claudeAuth, passEnv: names, claudeConfigDir: useKeychain ? null : path.join(runDir, "claude") }),
       ISSUE_NUMBER: String(issue.number), PROMPT_FILE: promptFile,
     });
     const env = envFor(false);
@@ -118,7 +119,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
     log(`running agent for #${issue.number} on ${branch}`);
     const [cmd, args] = agentCommand(prompt, opts);
     cost = null;
-    const start = (extra) => inClone(cmd, args, { env: envFor(agentIs === "claude"), timeoutMs, logFile, ...extra });
+    const start = (extra) => inClone(cmd, args, { env: envFor(agentIs === "claude", [...passEnv, ...agentEnv]), timeoutMs, logFile, ...extra });
     const agent = agentIs === "acp" ? await runAcp(start, { prompt, cwd: clone, rules: toolRules(opts), meta: acpMeta(opts) }) : await start();
     if (agentIs === "claude") cost = claudeCost(agent.out);
     record.agent = { ok: agent.ok, code: agent.code, ...(agent.error ? { error: agent.error } : {}), ...(agent.timedOut ? { timedOut: true } : {}), ...(agent.permissions ? { permissions: agent.permissions } : {}) };
