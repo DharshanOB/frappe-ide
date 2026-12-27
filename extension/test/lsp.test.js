@@ -201,6 +201,19 @@ test("a doc fetched by name completes that DocType", async (t) => {
   assert.ok(next.includes("email") && !next.includes("grand_total"));
 });
 
+test("a doc of unknown DocType offers nothing", async (t) => {
+  const s = await server(t, fixture(t));
+  for (const src of ["def f(dt):\n\tdoc = frappe.get_doc(dt, n)\n\tdoc.‸", "def f():\n\tdoc = other()\n\tif x:\n\t\tdoc.‸", 'def f():\n\tdoc = frappe.get_doc({"doctype": "Sales Order"})\n\tdoc.‸', "def f():\n\tdoc: Document = g()\n\tdoc.‸"]) {
+    assert.deepStrictEqual(await s.complete(`${U}.py`, src), [], src);
+  }
+  assert.deepStrictEqual(await s.complete(`${U}.js`, "function f() {\n\tconst doc = g();\n\tif (x) doc.‸"), []);
+  // Defaults, keywords and other functions do not set `doc`.
+  for (const [rel, src] of [
+    [`${U}.py`, "def f(doc=None):\n\tdoc.‸"], [`${U}.py`, "def f(\n\tdoc=None,\n):\n\tdoc.‸"], [`${U}.py`, "def f(doc):\n\tg(\n\t\tdoc=doc.‸"],
+    [`${U}.js`, "function f() { const doc = g(); }\nfunction h(doc) { doc.‸"], [`${U}.js`, "(doc = {}) => doc.‸"],
+  ]) assert.ok((await s.complete(rel, src)).includes("email"), src);
+});
+
 test("no fieldnames where the object is not the DocType", async (t) => {
   const s = await server(t, fixture(t));
   for (const [rel, src] of [
@@ -265,6 +278,15 @@ test("unknown dotted paths go nowhere", async (t) => {
   }
 });
 
+test("dotted paths have at most 20 parts", async (t) => {
+  const fx = fixture(t);
+  const deep = (n) => ["shop", ...Array(n - 3).fill("d"), "mod"]; // plus the function: n parts
+  for (const n of [20, 21]) fx.write(`apps/shop/${deep(n).join("/")}.py`, "def f():\n\tpass\n");
+  const s = await server(t, fx);
+  assert.strictEqual((await s.def(HOOKS, `x = "${deep(20).join(".")}.‸f"`)).length, 1);
+  assert.deepStrictEqual(await s.def(HOOKS, `x = "${deep(21).join(".")}.‸f"`), []);
+});
+
 test("import cycles end", async (t) => {
   const fx = fixture(t);
   fx.write("apps/shop/shop/a.py", "from shop.b import *\nfrom shop.b import thing\n");
@@ -298,6 +320,85 @@ test("links that leave the bench's apps are not followed", async (t) => {
   assert.deepStrictEqual(await s.def(API, 'x = "Sales Or‸der"'), [`${SO}.json:0`, `${SO}.py:3`]);
 });
 
+// ---------- apps linked by `pilot dev` ----------
+const LINKED = {
+  "linked_app/hooks.py": 'on_login = "linked_app.api.hello"\n',
+  "linked_app/__init__.py": "",
+  "linked_app/api.py": "\ndef hello():\n\tpass\n",
+  "linked_app/core/doctype/plan/plan.json": doctype("Plan", [field("goal")]),
+  "linked_app/core/doctype/plan/plan.py": "class Plan(Document):\n\tpass\n",
+};
+function linkedApp(fx, { dir = path.join(fx.root, "repos", "linked app"), files = LINKED, toml = (d) => `[bench]\nname = "x"\n\n[[apps]] # dev\nname = "linked_app"\npath = ${JSON.stringify(d)} # mine\n\n[[workers]]\ncount = 1\n` } = {}) {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  fs.symlinkSync(dir, path.join(fx.bench, "apps/linked_app"));
+  fx.write("bench.toml", toml(dir));
+  return dir;
+}
+const PLAN = "apps/linked_app/linked_app/core/doctype/plan/plan";
+
+test("an app linked in bench.toml resolves", async (t) => {
+  const fx = fixture(t);
+  linkedApp(fx);
+  const s = await server(t, fx);
+  assert.deepStrictEqual(await s.def(API, 'x = "Pl‸an"'), [`${PLAN}.json:0`, `${PLAN}.py:0`]);
+  assert.deepStrictEqual(await s.def(HOOKS, 'x = "linked_app.api.hel‸lo"'), ["apps/linked_app/linked_app/api.py:1"]);
+  assert.ok((await s.complete(`${PLAN}.py`, "class Plan(Document):\n\tdef f(self):\n\t\tself.‸")).includes("goal"));
+});
+
+test("the linked repository can be edited directly with FRAPPE_BENCH_PATH", async (t) => {
+  const fx = fixture(t);
+  const dir = linkedApp(fx);
+  const s = await server(t, fx, { FRAPPE_BENCH_PATH: fx.bench });
+  const real = (rel) => path.relative(fx.bench, path.join(dir, rel));
+  const plan = real("linked_app/core/doctype/plan/plan.py");
+  assert.ok((await s.complete(plan, "class Plan(Document):\n\tdef f(self):\n\t\tself.‸")).includes("goal"));
+  // Its own files are given where the editor has them open, other apps' files in the bench.
+  assert.deepStrictEqual(await s.def(plan, "class Pl‸an(Document):"), [`${real("linked_app/core/doctype/plan/plan.json")}:0`, `${plan}:0`]);
+  assert.deepStrictEqual(await s.def(plan, 'x = "Us‸er"'), USER);
+  // Unsaved text of the repository's file is used, also when asked through the bench.
+  const api = pathToFileURL(path.join(dir, "linked_app/api.py")).href;
+  s.notify("textDocument/didOpen", { textDocument: { uri: api, languageId: "python", version: 1, text: "\n\n\ndef fresh():\n\tpass\n" } });
+  assert.deepStrictEqual(await s.def(plan, 'x = "linked_app.api.fre‸sh"'), [`${real("linked_app/api.py")}:3`]);
+  assert.deepStrictEqual(await s.def(HOOKS, 'x = "linked_app.api.fre‸sh"'), ["apps/linked_app/linked_app/api.py:3"]);
+});
+
+test("links that bench.toml does not list, or that are no app, are refused", async (t) => {
+  const refused = async (setup) => {
+    const fx = fixture(t);
+    const env = setup(fx) || {};
+    const s = await server(t, fx, env);
+    assert.deepStrictEqual(await s.def(API, 'x = "Pl‸an"'), [], String(setup));
+    assert.deepStrictEqual(await s.def(HOOKS, 'x = "linked_app.api.hel‸lo"'), [], String(setup));
+    assert.deepStrictEqual(await s.def(API, 'x = "Us‸er"'), USER);
+  };
+  const { "linked_app/hooks.py": _, ...noHooks } = LINKED;
+  await refused((fx) => { linkedApp(fx, { toml: () => '[[apps]]\nname = "linked_app"\nrepo = "x"\n' }); });
+  await refused((fx) => { linkedApp(fx, { toml: (d) => `[other]\npath = "${d}"\n# [[apps]]\n# path = "${d}"\n` }); });
+  await refused((fx) => { linkedApp(fx, { toml: (d) => `[[apps]]\npath = "${path.dirname(d)}"\n` }); });
+  await refused((fx) => { linkedApp(fx); fs.rmSync(path.join(fx.bench, "bench.toml")); });
+  await refused((fx) => { linkedApp(fx, { files: noHooks }); });
+  await refused((fx) => { linkedApp(fx, { dir: fx.root }); }); // holds the bench
+  await refused((fx) => ({ HOME: linkedApp(fx) }));
+  await refused((fx) => ({ HOME: path.join(linkedApp(fx), "home") }));
+});
+
+test("links inside apps are refused even if they lead to a listed app", async (t) => {
+  const fx = fixture(t);
+  const dir = linkedApp(fx);
+  const out = path.join(fx.root, "outside");
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, "mod.py"), "def leaked():\n\tpass\n");
+  fs.symlinkSync(out, path.join(dir, "linked_app/nested"));
+  fs.symlinkSync(path.join(dir, "linked_app"), path.join(fx.bench, "apps/shop/shop/inner"));
+  const s = await server(t, fx);
+  assert.deepStrictEqual(await s.def(HOOKS, 'x = "linked_app.nested.mod.lea‸ked"'), []);
+  assert.deepStrictEqual(await s.def(HOOKS, 'x = "shop.inner.api.hel‸lo"'), []);
+  assert.deepStrictEqual(await s.def(HOOKS, 'x = "linked_app.api.hel‸lo"'), ["apps/linked_app/linked_app/api.py:1"]);
+});
+
 test("a folder whose apps is a link is not a bench", async (t) => {
   const fx = fixture(t);
   const fake = path.join(fx.root, "fake");
@@ -316,6 +417,7 @@ test("hostile files do not stall the server", { timeout: 5000 }, async (t) => {
   fx.write("apps/shop/shop/dots.py", "from " + ".".repeat(400000) + "\n");
   const s = await server(t, fx);
   assert.deepStrictEqual(await s.def(HOOKS, 'x = "shop.dots.th‸ing"'), []);
+  assert.deepStrictEqual(await s.complete(FORM, "(/[".repeat(150000) + "‸"), []);
   assert.deepStrictEqual(await s.complete(API, 'frappe.db.get_value("User", n, "' + "a".repeat(400000) + "-‸"), (await s.complete(API, 'frappe.db.get_value("User", n, "‸')));
   assert.ok((await s.complete(`${U}.py`, "def f(doc):\n\tpass\n".repeat(20000) + "def g(doc):\n\tdoc.‸")).includes("email"));
 });
@@ -335,6 +437,17 @@ test("unsaved edits and UTF-16 positions are used", async (t) => {
   s.notify("textDocument/didOpen", { textDocument: { uri, languageId: "python", version: 1, text: "" } });
   s.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [{ text: "\n\n\n\ndef fresh():\n\tpass\n" }] });
   assert.deepStrictEqual(await s.def(HOOKS, 'x = "shop.api.fre‸sh"'), [`${API}:4`]);
+});
+
+test("a position past the end of a line means its end", async (t) => {
+  const fx = fixture(t);
+  const s = await server(t, fx);
+  const uri = pathToFileURL(path.join(fx.bench, `${U}.js`)).href;
+  for (const eol of ["\n", "\r\n"]) {
+    s.notify("textDocument/didOpen", { textDocument: { uri, languageId: "javascript", version: 1, text: `frm.doc.em${eol}x${eol}` } });
+    const { result } = await s.request("textDocument/completion", { textDocument: { uri }, position: { line: 0, character: 99 } });
+    assert.deepStrictEqual(result?.[0].textEdit.range, { start: { line: 0, character: 8 }, end: { line: 0, character: 10 } });
+  }
 });
 
 test("odd input gets an answer and does not stop the server", async (t) => {
@@ -372,7 +485,7 @@ test("exits with 0 after shutdown, 1 without, and when stdin closes", async (t) 
   assert.strictEqual(await exit(b), 1);
   const c = await server(t, fx);
   c.child.stdin.end();
-  assert.strictEqual(typeof (await exit(c)), "number");
+  assert.strictEqual(await exit(c), 1);
 });
 
 test("the extension registers the server and embeds every file", () => {

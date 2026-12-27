@@ -91,18 +91,40 @@ function columnTarget(bench, src, s) {
 
 function memberTarget(bench, file, src, offset, object) {
   const own = bench.doctypeOf(file);
-  if (src.lang !== "python") return object === "self" ? null : own;
   const code = src.code.slice(0, offset);
   if (object === "self") {
     const cls = [...code.matchAll(/^class[ \t]+(\w+)/gm)].at(-1);
-    return own && cls && cls[1] === classOf(own.name) ? own : null;
+    return src.lang === "python" && own && cls && cls[1] === classOf(own.name) ? own : null;
   }
-  if (object !== "doc") return null;
-  // `doc = frappe.get_doc("X", ...)` earlier in the same function names the DocType.
+  if (object !== "doc") return src.lang === "python" ? null : own; // frm.doc
+  const set = src.lang === "python" ? pythonDoc(code) : scriptDoc(code);
+  if (!set) return own;
+  // `doc = frappe.get_doc("X", ...)` names the DocType; any other value is unknown.
+  const call = /^\s*frappe\.(?:get_doc|new_doc|get_cached_doc|get_last_doc)\(\s*/.exec(code.slice(set, set + 300));
+  const arg = call && src.strings.find((s) => s.start === set + call[0].length);
+  return (arg && bench.doctypes(src.content(arg))[0]) || null;
+}
+
+// Offset of the value last assigned to `doc` in the function around the end of `code`, or 0.
+function pythonDoc(code) {
   const from = [...code.matchAll(/^[ \t]*(?:async[ \t]+)?def[ \t]/gm)].at(-1)?.index ?? 0;
-  const set = [...code.slice(from).matchAll(/(?<![\w.])doc[ \t]*=(?!=)[ \t]*(frappe\.(?:get_doc|new_doc|get_cached_doc|get_last_doc)\(\s*)?/g)].at(-1);
-  const arg = set && set[1] && src.strings.find((s) => s.start === from + set.index + set[0].length);
-  return arg ? bench.doctypes(src.content(arg))[0] || null : own;
+  const body = code.slice(from);
+  let value = 0, depth = 0, seen = 0;
+  for (const m of body.matchAll(/(?:^|[;:])[ \t]*doc[ \t]*(?::[^=\n]+)?=(?!=)/gm)) {
+    for (; seen < m.index; seen++) depth += "([{".includes(body[seen]) ? 1 : ")]}".includes(body[seen]) ? -1 : 0;
+    if (!depth) value = from + m.index + m[0].length; // in brackets it is a default or a keyword
+  }
+  return value;
+}
+function scriptDoc(code) {
+  const sets = new Map([...code.matchAll(/(?<![\w$.])doc\s*=(?![=>])/g)].map((m) => [m.index, m.index + m[0].length]));
+  let open = 0; // brackets closed after this point but opened before it
+  for (let i = code.length - 1; i >= 0 && sets.size; i--) {
+    if (")]}".includes(code[i])) open++;
+    else if ("([{".includes(code[i])) open = Math.max(0, open - 1);
+    else if (!open && sets.has(i)) return sets.get(i);
+  }
+  return 0;
 }
 
 // As in frappe.model: display fields hold no value, tables are not columns.

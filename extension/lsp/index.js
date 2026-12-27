@@ -2,6 +2,7 @@
 // Frappe language server (LSP over stdio, zero dependencies). It answers only Frappe-specific
 // requests, so it runs next to the regular Python and JavaScript servers.
 "use strict";
+const path = require("path");
 const { fileURLToPath, pathToFileURL } = require("url");
 const { Bench, findBench } = require("./bench");
 const { Source } = require("./text");
@@ -23,16 +24,27 @@ function benchFor(file) {
   return benches.get(root);
 }
 
-// Runs `answer(bench, file, src, offset)` for a position request; null when there is nothing to look at.
+// The path at which `bench` knows an open file, and how to give its paths back to the editor: a
+// linked app's files stay in the repository when that is where the editor has them open.
+function locate(bench, opened) {
+  const repo = path.relative(bench.apps, opened).startsWith("..") && bench.fromRepository(opened);
+  if (!repo) return { file: opened, toEditor: (f) => f };
+  const app = path.join(bench.apps, repo.name) + path.sep;
+  return { file: repo.file, toEditor: (f) => (f.startsWith(app) ? path.join(repo.target, f.slice(app.length)) : f) };
+}
+
+// Runs `answer(bench, file, src, offset, toEditor)` for a position request; null when there is nothing to look at.
 function atPosition(params, answer) {
   const uri = params?.textDocument?.uri, pos = params?.position;
   if (typeof uri !== "string" || !Number.isInteger(pos?.line) || !Number.isInteger(pos?.character) || pos.line < 0 || pos.character < 0) {
     throw new RpcError(-32602, "textDocument.uri and position are required");
   }
-  const file = filePath(uri);
-  const src = file && docs.get(file);
-  const bench = src && benchFor(file);
-  return bench ? answer(bench, file, src, src.offset(pos)) : null;
+  const opened = filePath(uri);
+  const src = opened && docs.get(opened);
+  const bench = src && benchFor(opened);
+  if (!bench) return null;
+  const { file, toEditor } = locate(bench, opened);
+  return answer(bench, file, src, src.offset(pos), toEditor);
 }
 
 const requests = {
@@ -45,9 +57,9 @@ const requests = {
     serverInfo: { name: "frappe-lsp", version: "0.0.1" },
   }),
   shutdown: () => { stopped = true; return null; },
-  "textDocument/definition": (params) => atPosition(params, (...a) => {
-    const hits = definition(...a).map(({ file, line, character }) => ({
-      uri: pathToFileURL(file).href, range: { start: { line, character }, end: { line, character } },
+  "textDocument/definition": (params) => atPosition(params, (bench, from, src, offset, toEditor) => {
+    const hits = definition(bench, from, src, offset).map(({ file, line, character }) => ({
+      uri: pathToFileURL(toEditor(file)).href, range: { start: { line, character }, end: { line, character } },
     }));
     return hits.length ? hits : null;
   }),

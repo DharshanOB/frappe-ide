@@ -1,12 +1,15 @@
 // Read-only view of a bench: its DocTypes and Python modules. Bench files are untrusted: they are
-// only read as text or JSON, and only when their real path is inside the bench's apps folder.
+// only read as text or JSON, and only when their real path is inside their own app. An app is a
+// folder in apps/, or a link there to a repository that bench.toml lists (made by `pilot dev`).
 "use strict";
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { Source } = require("./text");
 
 const MAX_FILE = 5 * 1024 * 1024;
 const MAX_DEPTH = 8;
+const MAX_PARTS = 20;
 const RESCAN_MS = 2000;
 const SKIP = new Set(["node_modules", "public", "dist", "__pycache__", "locale"]);
 
@@ -15,6 +18,8 @@ const compact = (name) => name.replace(/[ _-]/g, "").toLowerCase();
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const list = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
 
+const realpath = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+const inside = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 const isRealDir = (p) => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
 
 // The nearest folder above `file` with real (not linked) apps and sites folders.
@@ -24,6 +29,24 @@ function findBench(file) {
     if (d === path.dirname(d)) return null;
   }
 }
+
+// The absolute `path` values of the [[apps]] entries in a bench.toml.
+function listedPaths(toml) {
+  const out = [];
+  let inApps = false;
+  for (const line of toml.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) inApps = /^\s*\[\[\s*apps\s*\]\]\s*(?:#.*)?$/.test(line);
+    const m = inApps && /^\s*path\s*=\s*(?:("(?:[^"\\]|\\.)*")|'([^']*)')\s*(?:#.*)?$/.exec(line);
+    if (!m) continue;
+    try {
+      const p = m[1] ? JSON.parse(m[1]) : m[2];
+      if (path.isAbsolute(p)) out.push(p);
+    } catch { /* an escape JSON does not know */ }
+  }
+  return out;
+}
+const isApp = (dir) => list(dir).some((e) => e.isDirectory() && isFile(path.join(dir, e.name, "hooks.py")));
+const isFile = (p) => { try { return fs.lstatSync(p).isFile(); } catch { return false; } };
 
 class Bench {
   // `openText(file)` returns the editor's text of an open file, else undefined.
@@ -35,19 +58,57 @@ class Bench {
     this.scannedAt = -Infinity;
   }
 
-  // Whether `file` is a readable file that really lives in this bench's apps.
-  has(file) {
+  // ---------- apps ----------
+  // The real folder of apps/<name>, or null for a link that is not allowed.
+  appRoot(name) {
+    const app = path.join(this.apps, name);
+    if (isRealDir(app)) return realpath(app);
+    const target = realpath(app);
+    if (!target || !isDir(target)) return null;
+    // Not a folder that holds the bench or the home folder (so not / either).
+    if ([this.root, os.homedir()].some((p) => inside(realpath(p) || p, target))) return null;
+    return this.linkedPaths().some((p) => realpath(p) === target) && isApp(target) ? target : null;
+  }
+  linkedPaths() {
+    const toml = path.join(this.root, "bench.toml");
     try {
-      const root = fs.realpathSync.native(this.root);
-      const real = fs.realpathSync.native(file);
+      const st = fs.lstatSync(toml);
+      const stamp = `${st.mtimeMs}:${st.size}`;
+      if (this.toml?.stamp !== stamp) {
+        this.toml = { stamp, paths: st.isFile() && st.size <= MAX_FILE ? listedPaths(fs.readFileSync(toml, "utf8")) : [] };
+      }
+      return this.toml.paths;
+    } catch { return []; }
+  }
+  appNames() {
+    return list(this.apps).filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith(".") && this.appRoot(e.name)).map((e) => e.name);
+  }
+  // The apps/<name>/... path of a file opened in a linked repository: { file, name, target }, or null.
+  fromRepository(opened) {
+    const real = realpath(opened) || opened;
+    for (const e of list(this.apps)) {
+      const target = e.isSymbolicLink() && this.appRoot(e.name);
+      if (target && inside(real, target)) return { file: path.join(this.apps, e.name, path.relative(target, real)), name: e.name, target };
+    }
+    return null;
+  }
+
+  // The real path of `file` if it is a readable file that really lives in its app, else null.
+  real(file) {
+    const name = path.relative(this.apps, file).split(path.sep)[0];
+    const root = name && name !== ".." && this.appRoot(name);
+    const real = root && realpath(file);
+    if (!real || !inside(real, root)) return null;
+    try {
       const st = fs.statSync(real);
-      return real.startsWith(path.join(root, "apps") + path.sep) && st.isFile() && st.size <= MAX_FILE;
-    } catch { return false; }
+      return st.isFile() && st.size <= MAX_FILE ? real : null;
+    } catch { return null; }
   }
   source(file) {
-    if (!this.has(file)) return null;
+    const real = this.real(file);
+    if (!real) return null;
     try {
-      return new Source(this.openText(file) ?? fs.readFileSync(file, "utf8"), file.endsWith(".py") ? "python" : "javascript");
+      return new Source(this.openText(file) ?? this.openText(real) ?? fs.readFileSync(file, "utf8"), file.endsWith(".py") ? "python" : "javascript");
     } catch { return null; }
   }
 
@@ -68,7 +129,7 @@ class Bench {
         } else if (depth < MAX_DEPTH) visit(sub, depth + 1);
       }
     };
-    visit(this.apps, 0);
+    for (const name of this.appNames()) visit(path.join(this.apps, name), 1);
     this.scannedAt = performance.now();
   }
   // Runs `lookup` on the index, rescanning once if it finds nothing and the index is not fresh.
@@ -80,7 +141,7 @@ class Bench {
   }
   // Parsed DocType { name, json, fields, istable }, or null.
   meta(json) {
-    if (!this.has(json)) return null;
+    if (!this.real(json)) return null;
     try {
       const st = fs.statSync(json);
       const stamp = `${st.mtimeMs}:${st.size}`;
@@ -129,10 +190,11 @@ class Bench {
   }
   // Resolves "pkg.module.function", ".Class" or ".Class.method" to { file, offset }, following imports.
   resolve(parts, seen = new Set()) {
+    if (parts.length > MAX_PARTS) return null;
     const key = parts.join(".");
     if (seen.has(key) || seen.size > 100) return null;
     seen.add(key);
-    const apps = list(this.apps).filter((e) => e.isDirectory()).map((e) => e.name);
+    const apps = this.appNames();
     apps.sort((a, b) => (b === parts[0]) - (a === parts[0]));
     for (const app of apps) {
       if (!isDir(path.join(this.apps, app, parts[0]))) continue;

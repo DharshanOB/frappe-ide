@@ -10,7 +10,9 @@ Agents may change a bench (Pilot or not) only if it is named `harness-*` or list
 
 Tests: `node --test test/*.test.js`.
 
-The language server runs next to Zed's own ones. If you set `language_servers` for Python or JavaScript yourself, keep `"..."` in the list or add `"frappe-lsp"`. It finds the bench above the open file, else uses `FRAPPE_BENCH_PATH`. It only reads files inside the bench's `apps` folder, so apps linked in from elsewhere are ignored. Custom Fields are not offered: they live in the site database.
+The language server runs next to Zed's own ones. If you set `language_servers` for Python or JavaScript yourself, keep `"..."` in the list or add `"frappe-lsp"`. It finds the bench above the open file, else uses `FRAPPE_BENCH_PATH`. It only reads files that really are inside an app in the bench's `apps` folder. A linked app (`pilot dev setup`) counts when `bench.toml` lists its path under `[[apps]]`; other links are ignored.
+
+To edit such an app in its own repository rather than through `apps/<name>`, start Zed with `FRAPPE_BENCH_PATH` set to its bench (e.g. `FRAPPE_BENCH_PATH=~/pilot/benches/dev-gameplan zed ~/Projects/gameplan`; `pilot dev info` shows the path). Custom Fields are not offered: they live in the site database.
 
 ## Install (dev)
 1. Needs `rustup` on PATH, `gh` logged in, and optionally `FRAPPE_BENCH_PATH`.

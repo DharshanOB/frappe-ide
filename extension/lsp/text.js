@@ -1,6 +1,7 @@
 // Finds strings, comments and call arguments in Python and JavaScript without a full parser.
 "use strict";
 
+const MAX_REGEX = 1000; // a longer literal is read as division, so that odd lines stay cheap
 const REGEX_AFTER_WORD = /(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|await|yield)$/;
 
 // Returns { strings: [{ start, end, from, to }], code }. from/to delimit the content. `code` has the
@@ -42,7 +43,8 @@ function scan(text, lang) {
   };
   const regexEnd = (i) => {
     let set = false;
-    for (i++; i < n && text[i] !== "\n"; i++) {
+    const stop = Math.min(n, i + MAX_REGEX);
+    for (i++; i < stop && text[i] !== "\n"; i++) {
       if (text[i] === "\\") i++;
       else if (text[i] === "[") set = true;
       else if (text[i] === "]") set = false;
@@ -113,7 +115,9 @@ class Source {
   }
   offset({ line, character }) {
     if (line >= this.lines.length) return this.text.length;
-    return Math.min(this.lines[line] + character, this.lines[line + 1] ?? this.text.length);
+    let end = this.lines[line + 1] ?? this.text.length;
+    if (line + 1 < this.lines.length) end -= this.text.startsWith("\r\n", end - 2) ? 2 : 1;
+    return Math.min(this.lines[line] + character, end);
   }
   position(offset) {
     let lo = 0, hi = this.lines.length - 1;
