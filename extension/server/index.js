@@ -5,7 +5,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { pilotBenchFor, checkName, isBenchWritable, notWritable, pilotTools } = require("./pilot");
+const { pilotBenchFor, checkName, checkSiteInside, isBenchWritable, isPilotTarget, notWritable, pilotTools } = require("./pilot");
 
 const SERVER = { name: "frappe-tools", version: "0.0.1" };
 
@@ -103,7 +103,9 @@ function checkExtraArgs(command, extra) {
 // The command to run for a `frappe_bench` call: Pilot for Pilot benches, else bench.
 function benchInvocation(bench, command, args, site) {
   const pilot = pilotBenchFor(bench);
-  if (BENCH_MUTATING.includes(command) && !isBenchWritable(bench)) throw notWritable(pilot ? pilot.name : path.basename(bench));
+  const writable = isBenchWritable(bench) && (!pilot || isPilotTarget(pilot, bench));
+  if (BENCH_MUTATING.includes(command) && !writable) throw notWritable(pilot ? pilot.name : path.basename(bench));
+  if (site) checkSiteInside(bench, site);
   if (!pilot) return { cmd: "bench", args };
   checkName(pilot.name, "bench");
   if (command === "list-apps") {

@@ -53,6 +53,25 @@ const isBenchWritable = (dir) => writableName(path.basename(realpath(dir))) && i
 const isCanonical = (benches, name) => realpath(path.join(benches, name)) === path.join(benches, name);
 const isWritable = (benches, name) => isCanonical(benches, name) && isBenchWritable(path.join(benches, name));
 
+// `pilot -b <name>` acts on benches/<name>, so for changes `bench` must be that very directory.
+const isPilotTarget = ({ benches, name }, bench) =>
+  isWritable(benches, name) && realpath(bench) === path.join(benches, name);
+
+// A linked sites/<site> would let a command change another bench's site. `all` checks every entry.
+function checkSiteInside(dir, site) {
+  const root = realpath(dir) + path.sep;
+  const sites = path.join(dir, "sites");
+  let names = [site];
+  if (site === "all") { try { names = fs.readdirSync(sites); } catch { return; } }
+  for (const name of names) {
+    const entry = path.join(sites, name);
+    try { fs.lstatSync(entry); } catch { continue; } // no such site yet
+    let real = "";
+    try { real = fs.realpathSync.native(entry); } catch { /* dangling link */ }
+    if (!real.startsWith(root)) throw new Error(`Site '${name}' resolves outside the bench.`);
+  }
+}
+
 const notWritable = (name) =>
   new Error(`Bench '${name}' is not writable. Only benches named harness-* or listed in FRAPPE_WRITABLE_BENCHES, whose apps and sites are their own, may be changed.`);
 
@@ -67,7 +86,7 @@ function pilotBenchFor(bench) {
   if (!pilot) return null;
   // The second test catches a link inside the benches directory that leads out of it.
   const name = firstSegment(pilot.benches, realpath(bench)) || firstSegment(pilot.benches, path.resolve(bench));
-  return name ? { name, exe: pilot.exe } : null;
+  return name ? { ...pilot, name } : null;
 }
 
 function existingBench(value) {
@@ -145,10 +164,15 @@ function pilotTools({ run, text, fail }) {
       async (a) => {
         const b = writableBench(a.bench);
         const apps = (a.apps || []).map((x) => checkName(x, "app"));
-        return exec(b, ["new-site", checkName(a.site, "site"), ...(apps.length ? ["--apps", ...apps] : [])], 600000);
+        checkSiteInside(b.dir, checkName(a.site, "site"));
+        return exec(b, ["new-site", a.site, ...(apps.length ? ["--apps", ...apps] : [])], 600000);
       }),
     pilot_install_app: tool("Install an app that is already in the bench on a site." + RULE, { bench: BENCH, site: SITE, app: { type: "string" } },
-      async (a) => exec(writableBench(a.bench), ["install-app", checkName(a.site, "site"), checkName(a.app, "app")], 600000)),
+      async (a) => {
+        const b = writableBench(a.bench);
+        checkSiteInside(b.dir, checkName(a.site, "site"));
+        return exec(b, ["install-app", a.site, checkName(a.app, "app")], 600000);
+      }),
     pilot_start: tool("Start a bench's development processes in the background; returns the pid and log file." + RULE, { bench: BENCH },
       async (a) => text(await startBench(writableBench(a.bench)))),
     pilot_stop: tool("Stop a running bench." + RULE, { bench: BENCH }, async (a) => {
@@ -163,4 +187,4 @@ function pilotTools({ run, text, fail }) {
   };
 }
 
-module.exports = { checkName, pilotBenchFor, isBenchWritable, notWritable, pilotTools };
+module.exports = { checkName, checkSiteInside, pilotBenchFor, isBenchWritable, isPilotTarget, notWritable, pilotTools };

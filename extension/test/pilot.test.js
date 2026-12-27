@@ -348,3 +348,43 @@ test("the extension embeds and writes every server file", () => {
     assert.ok(lib.includes(`"frappe-mcp/${f}"`), f + " not written");
   }
 });
+
+test("a bench_path inside a Pilot bench cannot borrow another directory's name", async (t) => {
+  const fx = fixture(t);
+  const nested = fx.mkbench(path.join(bench(fx, "ssie"), "harness-x"), false);
+  const link = path.join(bench(fx, "ssie"), "harness-link");
+  fs.symlinkSync(fx.mkbench(path.join(fx.root, "harness-z"), false), link);
+  const inHarness = fx.mkbench(path.join(bench(fx, "harness-a"), "harness-y"), false);
+  const s = server(t, fx);
+  for (const bench_path of [nested, link, inHarness]) {
+    const r = await s.call("frappe_bench", { command: "migrate", site: "a.localhost", bench_path });
+    assert.match(r.text, /not writable/, bench_path);
+  }
+  assert.deepStrictEqual(calls(fx), []);
+});
+
+test("site commands refuse a site that resolves outside the bench", async (t) => {
+  const fx = fixture(t);
+  const foreign = path.join(bench(fx, "ssie"), "sites", "ssie.localhost");
+  fs.mkdirSync(foreign);
+  const plain = fx.mkbench(path.join(fx.root, "harness-plain"), false);
+  for (const b of [bench(fx, "harness-a"), plain]) {
+    fs.mkdirSync(path.join(b, "sites", "own.localhost"));
+    fs.symlinkSync("own.localhost", path.join(b, "sites", "alias.localhost"));
+  }
+  const s = server(t, fx);
+  const migrate = (b, site) => s.call("frappe_bench", { command: "migrate", site, bench_path: b });
+  for (const b of [bench(fx, "harness-a"), plain]) {
+    for (const site of ["own.localhost", "alias.localhost", "all"]) assert.ok(!(await migrate(b, site)).error, site);
+  }
+  const before = calls(fx).length;
+  for (const b of [bench(fx, "harness-a"), plain]) {
+    fs.symlinkSync(foreign, path.join(b, "sites", "x.localhost"));
+    fs.symlinkSync(path.join(fx.root, "gone"), path.join(b, "sites", "dangling.localhost"));
+    for (const site of ["x.localhost", "dangling.localhost", "all"]) assert.match((await migrate(b, site)).text, /outside the bench/, site);
+  }
+  for (const [name, args] of [["pilot_install_app", { app: "erpnext" }], ["pilot_new_site", {}]]) {
+    assert.match((await s.call(name, { bench: "harness-a", site: "x.localhost", ...args })).text, /outside the bench/, name);
+  }
+  assert.strictEqual(calls(fx).length, before);
+});
