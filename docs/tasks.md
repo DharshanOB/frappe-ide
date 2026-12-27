@@ -9,7 +9,7 @@
 - [x] Zed installed; Claude Agent (ACP) loaded and working in it
 
 ## A. Safety
-- [x] A1 The agent runs in a macOS sandbox, in a clone without a remote. It can still run any code (`python3`), but it cannot reach your git, `gh`, SSH or Keychain logins, so it cannot push as you. Checked by tests and with real Claude runs, made before the last round of changes to the sandbox profile, prompt and base branch. What the sandbox does not stop: [setup.md](setup.md#what-the-sandbox-does-not-stop)
+- [x] A1 The agent runs in a macOS sandbox, in a clone without a remote. It can still run any code (`python3`), but it cannot reach your git, `gh`, SSH or Keychain logins, so it cannot push as you. Checked by tests and with real Claude runs. What the sandbox does not stop: [setup.md](setup.md#what-the-sandbox-does-not-stop)
 - [x] A2 `--verify` runs in the same sandbox
 - [~] A3 `watch` accepts only issues labelled by trusted users. Not verified: `watch` against real GitHub
 - [x] A4 Daily run and cost limits. The cost is what Claude reports; for other agents the full budget is counted
@@ -22,7 +22,7 @@
 - [~] B5 `pilot dev` for developing an app from its own repository: assessed from its docs and source. Not verified: it was not run
 
 ## C. Runner
-- [x] C1 End to end on a real Frappe app: Claude solved an issue in a private test repository, 3 tests passed on a throwaway site, and a draft pull request was opened. The first attempt ended with `push_failed`, because plain git used another GitHub login than `gh`; [setup.md](setup.md#when-a-run-ends-with-push_failed) has the fix
+- [x] C1 End to end on a real Frappe app: Claude solved an issue in a private test repository, 3 tests passed on a throwaway site, and a draft pull request was opened. A later run with a `setup-token` login, without the Keychain, also passed the site tests. The first attempt ended with `push_failed`, because plain git used another GitHub login than `gh`; [setup.md](setup.md#when-a-run-ends-with-push_failed) has the fix
 - [~] C2 Status comments on the issue (`--comment`). Not verified: posting to real GitHub
 - [~] C3 `list`, `clean` and `retry` (tests only, except one real `retry`)
 - [ ] C3 "resume": continue an interrupted or failed run. `retry` starts again from the beginning
