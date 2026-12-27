@@ -52,16 +52,17 @@ async function runIssue(n, rawOpts) {
   if (fs.existsSync(recordFile)) throw new Error(`run already exists: ${recordFile} (delete it to retry)`);
   const reservation = reserve(runsDir, limits);
 
-  // A new directory per attempt, never reused: a process that survived an earlier attempt still has write access to its own.
-  const runDir = fs.mkdtempSync(path.join(runsDir, id + "-"));
-  const clone = path.join(runDir, "repo");
   const logFile = path.join(runsDir, id + ".log");
-  const record = { issue: issue.number, title: issue.title, branch, worktree: clone, startedAt: new Date().toISOString(), status: "started", sandbox: !opts["no-sandbox"], log: logFile };
+  const record = { issue: issue.number, title: issue.title, branch, worktree: null, startedAt: new Date().toISOString(), status: "started", sandbox: !opts["no-sandbox"], log: logFile };
   // Everything directly in the runs dir (record, log, prompt, usage) is out of the sandbox's reach; only runDir is writable.
   const save = () => fs.writeFileSync(recordFile, JSON.stringify(record, null, 2));
   let cost = 0; // nothing spent until the agent starts
-  save();
-  try {
+  try { // from here on, every failure must reach settle()
+    // A new directory per attempt, never reused: a process that survived an earlier attempt still has write access to its own.
+    const runDir = fs.mkdtempSync(path.join(runsDir, id + "-"));
+    const clone = path.join(runDir, "repo");
+    record.worktree = clone;
+    save();
     for (const d of ["tmp", "claude"]) fs.mkdirSync(path.join(runDir, d), { recursive: true });
     createClone({ repoDir, clone, branch, baseSha: baseSha.out });
     const promptFile = path.join(runsDir, id + ".prompt.md");
@@ -127,8 +128,7 @@ async function runIssue(n, rawOpts) {
     throw e;
   } finally {
     record.finishedAt = new Date().toISOString();
-    save();
-    settle(runsDir, reservation, cost);
+    try { settle(runsDir, reservation, cost); } finally { save(); }
   }
   log(`#${issue.number}: ${record.status}`);
   return record;

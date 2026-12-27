@@ -179,8 +179,11 @@ test("the run dir itself cannot be replaced by a symlink", async (t) => {
   assert.equal(fs.lstatSync(run).isDirectory(), true);
 });
 
-test("a descendant that left the process group is killed", async (t) => {
+for (const locale of ["C", "en_GB.UTF-8", "de_DE.UTF-8"]) test(`a descendant that left the process group is killed (${locale})`, async (t) => {
   const f = fixture(t);
+  const before = process.env.LC_ALL;
+  process.env.LC_ALL = locale; // ps prints start times in the runner's locale
+  t.after(() => { if (before === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = before; });
   const r = await sandboxed(f, `python3 -c 'import os,time
 pid=os.fork()
 if pid==0:

@@ -247,3 +247,15 @@ test("a repo folder name with a space works", (t) => {
   const r = f.run(COMMIT);
   assert.equal(r.record.status, "ready", r.stderr);
 });
+
+test("a run that fails while creating its directory gives its budget back", (t) => {
+  const f = fixture(t);
+  // Long enough that <id>.json fits in a file name and <id>-XXXXXX does not.
+  const moved = path.join(f.root, "r".repeat(241));
+  fs.renameSync(f.src, moved);
+  f.src = moved;
+  const r = f.run(COMMIT);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /ENAMETOOLONG/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.runs, "daily-usage.json"), "utf8")).spentUsd, 0);
+});

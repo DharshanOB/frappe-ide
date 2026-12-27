@@ -126,7 +126,7 @@ function assertAvailable() {
 
 // Finds processes that left the group (setsid) by their environment marker or by having been seen as a descendant.
 // Best effort: one that clears its environment and detaches between two scans is missed, but stays sandboxed.
-const PS = ["/bin/ps", ["-axEww", "-o", "pid=,ppid=,lstart=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10000 }];
+const PS = ["/bin/ps", ["-axEww", "-o", "pid=,ppid=,lstart=,command="], { env: { LC_ALL: "C" }, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10000 }];
 function tracker(marker) {
   const seen = new Map(); // pid -> start time, so a reused pid is never mistaken for ours
   const scan = (text) => {
