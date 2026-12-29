@@ -23,7 +23,7 @@ const USAGE = `usage:
   frappe-runner watch --repo-dir <path> [--label ai-run] [--trusted user1,user2] [--interval 300] [--once]   (and the options of run)
   frappe-runner list | clean <issue#>              --repo-dir <path>
   frappe-runner service install [--print] | uninstall | status   --repo-dir <path>   (install takes the options of watch)
-agent:   [--agent claude|acp] [--acp-cmd cmd] [--agent-cmd cmd] [--model m] [--max-turns 40] [--tools Read,Bash(git status:*)]
+agent:   [--agent claude|antigravity|acp] [--acp-cmd cmd] [--agent-cmd cmd] [--model m] [--max-turns 40] [--tools Read,Bash(git status:*)]
 site:    [--pilot-bench harness-<x> --pilot-app <app>]   (install, migrate and test on a throwaway site)
 limits:  [--budget 5] [--timeout 1800] [--daily-runs 10] [--daily-budget 25]
 sandbox: [--env-file path] [--agent-env NAME,NAME] [--pass-env NAME,NAME] [--allow-localhost] [--allow-keychain] [--no-sandbox]   (the last three are refused by watch)`;

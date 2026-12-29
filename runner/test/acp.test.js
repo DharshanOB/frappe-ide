@@ -91,6 +91,8 @@ test("agent flags that do not fit together are refused before anything runs", (t
   for (const [args, message] of [
     [["--agent", "acp"], /--acp-cmd/], [["--acp-cmd", "x"], /--agent acp/], [["--agent", "other"], /--agent must be/],
     [["--agent", "acp", "--acp-cmd", "x", "--agent-cmd", "y"], /--agent-cmd/],
+    [["--agent", "antigravity", "--acp-cmd", "x"], /--agent acp/],
+    [["--agent", "antigravity", "--agent-cmd", "y"], /--agent-cmd/],
   ]) {
     for (const cmd of [["run", "7", "--issue-file", f.issue(7)], ["watch", "--once"]]) {
       const r = f.cli(...cmd, ...args);
@@ -98,6 +100,16 @@ test("agent flags that do not fit together are refused before anything runs", (t
       assert.match(r.stderr, message);
     }
   }
+});
+
+test("the antigravity preset runs agy acp without Claude options", () => {
+  const { agentKind, usesAcp, agentCommand, acpMeta } = require("../lib/agent");
+  const kind = agentKind({ agent: "antigravity" });
+  assert.equal(kind, "antigravity");
+  assert.equal(usesAcp(kind), true);
+  assert.deepEqual(agentCommand("ignored", { agent: "antigravity" }), ["agy", ["acp"]]);
+  assert.deepEqual(acpMeta({ agent: "antigravity", model: "x" }, kind), {});
+  assert.ok("claudeCode" in acpMeta({ agent: "acp" }, "acp"));
 });
 
 test("the allowlist looks at every command in a shell line", () => {

@@ -125,6 +125,7 @@ test("processes outside the sandbox cannot be signalled", async (t) => {
 
 test("environment is an allowlist; --pass-env adds to it", () => {
   const secrets = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "AWS_PROFILE", "MY_API_KEY", "CLAUDE_CODE_MESSAGING_SOCKET", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+    "GEMINI_API_KEY", "GOOGLE_AI_API_KEY",
     "STRIPE_KEY", "GITHUB_PAT", "PGPASS", "DATABASE_URL", "ENCRYPTION_KEY", "HOMEBREW_GITHUB_API_TOKEN", "NPM_AUTH", "MYSQL_PWD", "SOMETHING_NEW"];
   const plain = { PATH: "/bin", HOME: "/h", USER: "u", LOGNAME: "u", SHELL: "/bin/zsh", LANG: "C", LC_ALL: "C", TERM: "xterm", TZ: "UTC", HTTPS_PROXY: "p", no_proxy: "n", NODE_EXTRA_CA_CERTS: "/ca" };
   const base = { ...plain, ...Object.fromEntries(secrets.map((k) => [k, "secret"])) };
@@ -134,7 +135,12 @@ test("environment is an allowlist; --pass-env adds to it", () => {
   assert.equal(env.TMPDIR, "/r/tmp");
   const agent = buildEnv({ runDir: "/r", base, claudeAuth: true });
   assert.equal(agent.ANTHROPIC_API_KEY, "secret");
+  assert.equal("GEMINI_API_KEY" in agent, false);
   assert.equal("CLAUDE_CODE_MESSAGING_SOCKET" in agent, false);
+  const antigravity = buildEnv({ runDir: "/r", base, antigravityAuth: true });
+  assert.equal(antigravity.GEMINI_API_KEY, "secret");
+  assert.equal(antigravity.GOOGLE_AI_API_KEY, "secret");
+  assert.equal("ANTHROPIC_API_KEY" in antigravity, false);
   assert.equal(buildEnv({ runDir: "/r", base, passEnv: ["DATABASE_URL"] }).DATABASE_URL, "secret");
   for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"]) assert.throws(() => buildEnv({ runDir: "/r", base, passEnv: [k] }), /never/);
 });

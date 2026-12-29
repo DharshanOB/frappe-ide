@@ -15,7 +15,7 @@ node frappe-runner.js watch --repo-dir ~/code/my_app --repo owner/my_app --label
 ## How it works
 1. Loads the issue with `gh` (or `--issue-file` for offline tests).
 2. Clones the repo into a new directory, `<runs-dir>/<repo>-issue-<n>-<random>/repo` (default runs dir: `../.frappe-runs`) on branch `issue-<n>-<slug>`, with no remote and no shared objects.
-3. Runs the agent in the sandbox (default `claude -p`, acceptEdits, tool allowlist, `--max-turns`, `--budget` USD, `--timeout` s). Use `--agent acp` for an ACP agent (see [Agents](#agents)), or `--agent-cmd` for any other command.
+3. Runs the agent in the sandbox (default `claude -p`, acceptEdits, tool allowlist, `--max-turns`, `--budget` USD, `--timeout` s). Use `--agent antigravity` for Antigravity (`agy acp`), `--agent acp` for another ACP agent (see [Agents](#agents)), or `--agent-cmd` for any other command.
 4. Commits leftovers and runs `--verify`, both in the same sandbox.
 5. Brings the run branch, and nothing else, into your repo as a git bundle. This also happens after a failed verify, so you can inspect the work without opening the clone.
 6. With `--pilot-bench`: installs, migrates and tests the app on a new site, then drops the site (see [Throwaway site](#throwaway-site)).
@@ -42,8 +42,11 @@ node frappe-runner.js retry 42 --repo-dir ~/code/my_app --pr    # options are no
 
 ## Agents
 ```bash
+node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent antigravity
 node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent acp --acp-cmd "claude-agent-acp" --agent-env CLAUDE_CODE_OAUTH_TOKEN
 ```
+
+`--agent antigravity` starts `agy acp` through the same ACP client below and passes `GEMINI_API_KEY` or `GOOGLE_AI_API_KEY` to the agent only. Antigravity's Google login in `~/.gemini` stays blocked by the sandbox; use an API key (or `--no-sandbox`, which is not allowed with `watch`).
 
 `--agent acp` talks to any [Agent Client Protocol](https://agentclientprotocol.com) agent over stdin and stdout. It runs in the same sandbox with the same environment as `--agent-cmd`, so it gets a key or token only if you name it. Use `--agent-env`: `--pass-env` would also hand it to `--verify` and the site steps.
 

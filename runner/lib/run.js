@@ -2,9 +2,9 @@
 const fs = require("fs");
 const path = require("path");
 const { sh, positiveNumber, envNames, log, slug } = require("./util");
-const { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS } = require("./sandbox");
+const { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS, GEMINI_AUTH_VARS } = require("./sandbox");
 const { checkTopLevel, findBase, createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
-const { buildPrompt, agentKind, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
+const { buildPrompt, agentKind, usesAcp, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
 const { runAcp } = require("./acp");
 const { runsDirOf, runId, planClean, clean } = require("./records");
 const { loadIssue, createDraftPr, commentStatus } = require("./github");
@@ -25,6 +25,8 @@ function checkIsolation(opts) {
     log("WARNING: --allow-keychain: sandboxed code can run `security` and read every Keychain item that tool can read, not only Claude's login.");
   } else if (agentKind(opts) === "claude" && !CLAUDE_AUTH_VARS.some((k) => process.env[k])) {
     throw new Error("Claude's login is in the Keychain, which the sandbox blocks. Run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN (or set ANTHROPIC_API_KEY). --allow-keychain also works, but exposes other Keychain items to the agent.");
+  } else if (agentKind(opts) === "antigravity" && !GEMINI_AUTH_VARS.some((k) => process.env[k])) {
+    throw new Error("Antigravity's Google login is in ~/.gemini, which the sandbox blocks. Set GEMINI_API_KEY or GOOGLE_AI_API_KEY, or pass --no-sandbox.");
   }
 }
 
@@ -99,8 +101,9 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
     for (const d of ["tmp", "claude"]) fs.mkdirSync(path.join(runDir, d), { recursive: true });
     createClone({ repoDir, clone, branch, baseSha: base.sha });
     tell();
+    const isAcp = usesAcp(agentIs);
     const promptFile = path.join(runsDir, id + ".prompt.md");
-    const prompt = buildPrompt(issue, repoDir) + (agentIs === "acp" ? acpNote(toolRules(opts)) : "");
+    const prompt = buildPrompt(issue, repoDir) + (isAcp ? acpNote(toolRules(opts)) : "");
     fs.writeFileSync(promptFile, prompt);
 
     const useKeychain = Boolean(opts["no-sandbox"] || opts["allow-keychain"]);
@@ -110,18 +113,18 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
       pilot: target ? pilotSecrets(target) : null,
     });
     const identity = { name: sh("git", ["config", "user.name"], { cwd: repoDir }).out, email: sh("git", ["config", "user.email"], { cwd: repoDir }).out };
-    const envFor = (claudeAuth, names = passEnv) => ({
-      ...buildEnv({ runDir, identity, claudeAuth, passEnv: names, claudeConfigDir: useKeychain ? null : path.join(runDir, "claude") }),
+    const envFor = ({ claudeAuth = false, antigravityAuth = false } = {}, names = passEnv) => ({
+      ...buildEnv({ runDir, identity, claudeAuth, antigravityAuth, passEnv: names, claudeConfigDir: useKeychain ? null : path.join(runDir, "claude") }),
       ISSUE_NUMBER: String(issue.number), PROMPT_FILE: promptFile,
     });
-    const env = envFor(false);
+    const env = envFor();
     const inClone = (cmd, args, extra = {}) => runUntrusted(cmd, args, { profile, cwd: clone, env, timeoutMs: 300000, ...extra });
 
     log(`running agent for #${issue.number} on ${branch}`);
     const [cmd, args] = agentCommand(prompt, opts);
     cost = null;
-    const start = (extra) => inClone(cmd, args, { env: envFor(agentIs === "claude", [...passEnv, ...agentEnv]), timeoutMs, logFile, ...extra });
-    const agent = agentIs === "acp" ? await runAcp(start, { prompt, cwd: clone, rules: toolRules(opts), meta: acpMeta(opts) }) : await start();
+    const start = (extra) => inClone(cmd, args, { env: envFor({ claudeAuth: agentIs === "claude", antigravityAuth: agentIs === "antigravity" }, [...passEnv, ...agentEnv]), timeoutMs, logFile, ...extra });
+    const agent = isAcp ? await runAcp(start, { prompt, cwd: clone, rules: toolRules(opts), meta: acpMeta(opts, agentIs) }) : await start();
     if (agentIs === "claude") cost = claudeCost(agent.out);
     record.agent = { ok: agent.ok, code: agent.code, ...(agent.error ? { error: agent.error } : {}), ...(agent.timedOut ? { timedOut: true } : {}), ...(agent.permissions ? { permissions: agent.permissions } : {}) };
     record.costUsd = cost;

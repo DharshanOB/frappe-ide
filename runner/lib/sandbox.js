@@ -9,6 +9,7 @@ const { spawn, execFile, execFileSync } = require("child_process");
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const CLAUDE_AUTH_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+const GEMINI_AUTH_VARS = ["GEMINI_API_KEY", "GOOGLE_AI_API_KEY"];
 
 // Credential stores and private data under HOME that sandboxed code may not read.
 const DENIED_HOME_PATHS = [
@@ -149,11 +150,16 @@ function checkPassable(names) {
   if (never) throw new Error(`${never} is never passed to sandboxed commands`);
 }
 
-function buildEnv({ runDir, base = process.env, identity = {}, claudeAuth = false, claudeConfigDir = null, passEnv = [] }) {
+function buildEnv({ runDir, base = process.env, identity = {}, claudeAuth = false, antigravityAuth = false, claudeConfigDir = null, passEnv = [] }) {
   checkPassable(passEnv);
   const env = {};
   for (const [k, v] of Object.entries(base)) {
-    if (ENV_ALLOWED.test(k) || passEnv.includes(k) || (claudeAuth && (CLAUDE_AUTH_VARS.includes(k) || AGENT_ENV_ALLOWED.test(k)))) env[k] = v;
+    if (
+      ENV_ALLOWED.test(k) ||
+      passEnv.includes(k) ||
+      (claudeAuth && (CLAUDE_AUTH_VARS.includes(k) || AGENT_ENV_ALLOWED.test(k))) ||
+      (antigravityAuth && GEMINI_AUTH_VARS.includes(k))
+    ) env[k] = v;
   }
   const tmp = path.join(runDir, "tmp");
   Object.assign(env, {
@@ -273,4 +279,4 @@ async function removeUntrustedDir(dir) {
   try { fs.rmdirSync(dir); } catch (e) { throw new Error(`could not remove ${dir}: ${plain((r.err || r.error || e.message).slice(-300))}`); }
 }
 
-module.exports = { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, removeUntrustedDir, killAll, CLAUDE_AUTH_VARS };
+module.exports = { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, removeUntrustedDir, killAll, CLAUDE_AUTH_VARS, GEMINI_AUTH_VARS };
