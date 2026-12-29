@@ -42,11 +42,13 @@ node frappe-runner.js retry 42 --repo-dir ~/code/my_app --pr    # options are no
 
 ## Agents
 ```bash
-node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent antigravity
+node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent antigravity --tooling /abs/path/to/extension/server/index.js
 node frappe-runner.js run 42 --repo-dir ~/code/my_app --agent acp --acp-cmd "claude-agent-acp" --agent-env CLAUDE_CODE_OAUTH_TOKEN
 ```
 
 `--agent antigravity` starts `agy acp` through the same ACP client below and passes `GEMINI_API_KEY` or `GOOGLE_AI_API_KEY` to the agent only. Antigravity's Google login in `~/.gemini` stays blocked by the sandbox; use an API key (or `--no-sandbox`, which is not allowed with `watch`).
+
+`--tooling <abs-path>` attaches an MCP stdio server (such as `extension/server/index.js`) as `frappe-tools` in ACP `session/new` (`mcpServers`), adds `Mcp` to the default `--tools` allowlist, and tells the agent that `frappe_*` retrieval tools are available. Only valid with `--agent antigravity` or `--agent acp`.
 
 `--agent acp` talks to any [Agent Client Protocol](https://agentclientprotocol.com) agent over stdin and stdout. It runs in the same sandbox with the same environment as `--agent-cmd`, so it gets a key or token only if you name it. Use `--agent-env`: `--pass-env` would also hand it to `--verify` and the site steps.
 

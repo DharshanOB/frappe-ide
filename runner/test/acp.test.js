@@ -103,13 +103,38 @@ test("agent flags that do not fit together are refused before anything runs", (t
 });
 
 test("the antigravity preset runs agy acp without Claude options", () => {
-  const { agentKind, usesAcp, agentCommand, acpMeta } = require("../lib/agent");
+  const { agentKind, usesAcp, agentCommand, acpMeta, toolingPath, mcpServers, toolRules, buildPrompt } = require("../lib/agent");
   const kind = agentKind({ agent: "antigravity" });
   assert.equal(kind, "antigravity");
   assert.equal(usesAcp(kind), true);
   assert.deepEqual(agentCommand("ignored", { agent: "antigravity" }), ["agy", ["acp"]]);
   assert.deepEqual(acpMeta({ agent: "antigravity", model: "x" }, kind), {});
   assert.ok("claudeCode" in acpMeta({ agent: "acp" }, "acp"));
+
+  const serverScript = path.resolve(__dirname, "../../extension/server/index.js");
+  assert.equal(toolingPath({ agent: "antigravity" }), null);
+  assert.equal(toolingPath({ agent: "antigravity", tooling: serverScript }), serverScript);
+  assert.deepEqual(mcpServers({ agent: "antigravity", tooling: serverScript }), [
+    { name: "frappe-tools", command: process.execPath, args: [serverScript], env: [] },
+  ]);
+  assert.ok(toolRules({ agent: "antigravity", tooling: serverScript }).includes("Mcp"));
+  assert.ok(!toolRules({ agent: "antigravity" }).includes("Mcp"));
+  assert.throws(() => toolingPath({ agent: "claude", tooling: serverScript }), /--tooling needs --agent antigravity or --agent acp/);
+  assert.throws(() => toolingPath({ agent: "antigravity", tooling: "relative/index.js" }), /must be absolute/);
+  assert.throws(() => toolingPath({ agent: "antigravity", tooling: "/no/such/mcp/server.js" }), /does not exist/);
+
+  const withTooling = buildPrompt({ number: 7, title: "T", body: "B" }, __dirname, { hasTooling: true });
+  const withoutTooling = buildPrompt({ number: 7, title: "T", body: "B" }, __dirname);
+  assert.match(withTooling, /`frappe-tools` MCP server is attached/);
+  assert.match(withoutTooling, /not available in this run/);
+});
+
+test("Mcp permission rules cover kind=other tool calls", () => {
+  assert.equal(permits(["Mcp"], { kind: "other", title: "frappe_doctype_info" }), true);
+  assert.equal(permits(["Mcp(frappe_*)"], { kind: "other", title: "frappe_doctype_info" }), true);
+  assert.equal(permits(["Mcp(frappe_*)"], { kind: "other", title: "other_tool" }), false);
+  assert.equal(permits(["Mcp(frappe_get_context)"], { kind: "other", rawInput: { name: "frappe_get_context" } }), true);
+  assert.equal(permits(DEFAULT_TOOLS, { kind: "other", title: "frappe_doctype_info" }), false);
 });
 
 test("the allowlist looks at every command in a shell line", () => {

@@ -43,8 +43,18 @@ function splitCommands(line) {
   return quote || !commands.length ? null : commands;
 }
 
-// Does the allowlist (Claude's rule syntax: `Read`, `Bash`, `Bash(git status:*)`, `Bash(npm test)`) cover this tool call?
-function permits(rules, { kind, rawInput } = {}) {
+// Does the allowlist (Claude's rule syntax: `Read`, `Bash`, `Bash(git status:*)`, `Bash(npm test)`, `Mcp`, `Mcp(frappe_*)`) cover this tool call?
+function permits(rules, { kind, title, rawInput } = {}) {
+  if (kind === "other") {
+    if (rules.includes("Mcp")) return true;
+    const toolName = (rawInput && typeof rawInput.name === "string" && rawInput.name.trim()) || (typeof title === "string" ? title.trim() : "");
+    if (!toolName) return false;
+    const mcpRules = rules.map((r) => /^Mcp\((.+)\)$/.exec(r)).filter(Boolean).map((m) => m[1]);
+    return mcpRules.some((rule) => {
+      const prefix = /^(.+?)(:\*|\*)$/.exec(rule);
+      return prefix ? toolName.startsWith(prefix[1]) : toolName === rule;
+    });
+  }
   if (kind !== "execute") return (TOOLS_BY_KIND.get(kind) || []).some((tool) => rules.includes(tool));
   const command = rawInput && rawInput.command;
   if (typeof command !== "string" || !command.trim()) return false;
@@ -59,7 +69,7 @@ function permits(rules, { kind, rawInput } = {}) {
 }
 
 // Runs one prompt over the streams. `result` settles once: with the stop reason, or with an error.
-function converse({ stdin, stdout }, { prompt, cwd, rules, meta }) {
+function converse({ stdin, stdout }, { prompt, cwd, rules, meta, mcpServers = [] }) {
   const permissions = { allowed: 0, denied: 0 };
   const pending = new Map();
   const calls = new Map(); // toolCallId -> what earlier updates said about the call
@@ -82,7 +92,13 @@ function converse({ stdin, stdout }, { prompt, cwd, rules, meta }) {
     if (!call || !text(call.toolCallId)) return {};
     const known = { ...calls.get(call.toolCallId) };
     if (call.kind !== undefined && call.kind !== null) known.kind = text(call.kind) ? call.kind : null;
-    if (call.rawInput !== undefined && call.rawInput !== null) known.rawInput = { command: text(call.rawInput.command, MAX_COMMAND) ? call.rawInput.command : null };
+    if (call.title !== undefined && call.title !== null) known.title = text(call.title) ? call.title : null;
+    if (call.rawInput !== undefined && call.rawInput !== null) {
+      known.rawInput = {
+        command: text(call.rawInput.command, MAX_COMMAND) ? call.rawInput.command : null,
+        name: text(call.rawInput.name) ? call.rawInput.name : null,
+      };
+    }
     calls.set(call.toolCallId, known);
     if (calls.size > MAX_CALLS) calls.delete(calls.keys().next().value);
     return known;
@@ -133,7 +149,7 @@ function converse({ stdin, stdout }, { prompt, cwd, rules, meta }) {
       clientInfo: { name: "frappe-runner", version: "1" },
     });
     if (init.protocolVersion !== PROTOCOL_VERSION) return fail("the agent speaks another protocol version");
-    const { sessionId, modes } = await request("session/new", { cwd, mcpServers: [], _meta: meta });
+    const { sessionId, modes } = await request("session/new", { cwd, mcpServers, _meta: meta });
     if (!text(sessionId, 1024)) return fail("the agent sent a malformed session id");
     // Claude's adapter can start in a mode that approves tools by itself. "default" is its mode, and Gemini's, that asks.
     const offers = modes && Array.isArray(modes.availableModes) && modes.availableModes.some((m) => m && m.id === "default");

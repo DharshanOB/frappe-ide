@@ -4,7 +4,7 @@ const path = require("path");
 const { sh, positiveNumber, envNames, log, slug } = require("./util");
 const { buildProfile, buildEnv, checkPassable, assertAvailable, runUntrusted, CLAUDE_AUTH_VARS, GEMINI_AUTH_VARS } = require("./sandbox");
 const { checkTopLevel, findBase, createClone, commitLeftovers, branchSha, importBranch, changedFiles } = require("./workspace");
-const { buildPrompt, agentKind, usesAcp, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
+const { buildPrompt, agentKind, usesAcp, mcpServers, agentCommand, toolRules, acpMeta, acpNote, claudeCost } = require("./agent");
 const { runAcp } = require("./acp");
 const { runsDirOf, runId, planClean, clean } = require("./records");
 const { loadIssue, createDraftPr, commentStatus } = require("./github");
@@ -52,6 +52,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
   const agentEnv = envNames(opts, "agent-env");
   checkPassable([...passEnv, ...agentEnv]);
   const agentIs = agentKind(opts);
+  const servers = mcpServers(opts);
   if (opts.comment && opts["issue-file"]) throw new Error("--comment needs an issue from GitHub, not --issue-file");
   const target = siteTarget(opts);
   if (target) checkRunsDir(target, runsDirOf(opts));
@@ -103,7 +104,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
     tell();
     const isAcp = usesAcp(agentIs);
     const promptFile = path.join(runsDir, id + ".prompt.md");
-    const prompt = buildPrompt(issue, repoDir) + (isAcp ? acpNote(toolRules(opts)) : "");
+    const prompt = buildPrompt(issue, repoDir, { hasTooling: servers.length > 0 }) + (isAcp ? acpNote(toolRules(opts)) : "");
     fs.writeFileSync(promptFile, prompt);
 
     const useKeychain = Boolean(opts["no-sandbox"] || opts["allow-keychain"]);
@@ -124,7 +125,7 @@ async function runIssue(n, rawOpts, { retry = false } = {}) {
     const [cmd, args] = agentCommand(prompt, opts);
     cost = null;
     const start = (extra) => inClone(cmd, args, { env: envFor({ claudeAuth: agentIs === "claude", antigravityAuth: agentIs === "antigravity" }, [...passEnv, ...agentEnv]), timeoutMs, logFile, ...extra });
-    const agent = isAcp ? await runAcp(start, { prompt, cwd: clone, rules: toolRules(opts), meta: acpMeta(opts, agentIs) }) : await start();
+    const agent = isAcp ? await runAcp(start, { prompt, cwd: clone, rules: toolRules(opts), meta: acpMeta(opts, agentIs), mcpServers: servers }) : await start();
     if (agentIs === "claude") cost = claudeCost(agent.out);
     record.agent = { ok: agent.ok, code: agent.code, ...(agent.error ? { error: agent.error } : {}), ...(agent.timedOut ? { timedOut: true } : {}), ...(agent.permissions ? { permissions: agent.permissions } : {}) };
     record.costUsd = cost;
